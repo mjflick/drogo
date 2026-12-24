@@ -40,12 +40,17 @@ version "0.27.0";
 #   func beavers(scalar $self) :ActionRegex('king/(.*)/snake/(.*)') { ... }
 #   func daily(scalar $self) :Path('reports/daily') { ... }
 #
+# Files of the project: use Drogo::Dispatch (static => { "assets" => "public" });
+# serves /assets/... from public/ (Drogo::Static), and
+# $self->r()->send_file(PATH) sends one file from an action.
+#
 # Serving it: Example::App->handler("server" => $server) with a server
 # object (Drogo::Server::Cannoli, Drogo::Server::HTTPServer), or
 # Example::App->handler("uri" => "/foo") for an in-memory test request.
 
 use Drogo::Guts;
 use Drogo::Cookie;
+use Drogo::Static;
 use Drogo::Dispatcher::Attributes;
 use Drogo::Dispatcher;
 use Drogo::Dispatch ();        # loaded only: Drogo itself is not a dispatch class

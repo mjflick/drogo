@@ -12,6 +12,7 @@ version "0.27.0";
 # process.
 
 use Drogo::Cookie;
+use Drogo::Static;
 
 # --- status codes -------------------------------------------------------
 # Perl's `use constant` exports become functions: Drogo::Guts::HTTP_OK().
@@ -252,6 +253,65 @@ func start_stream(scalar $self = undef, scalar $content_type = undef) void {
     $request_data{"streaming"} = 1;
 
     $server->print($pending) if length($pending);
+}
+
+# $self->send_file(PATH [, CONTENT_TYPE]) - the response is that file.
+# Returns 1, or 0 when PATH is not a readable regular file (nothing has
+# been sent or changed then: answer 404 yourself).
+#
+# The content type is taken from the file name unless given. The response
+# carries Last-Modified, and a request whose If-Modified-Since equals it
+# is answered 304 without a body. A file up to 256 KB is sent as an
+# ordinary response (with a Content-Length); a larger one is streamed in
+# 64 KB pieces, as after start_stream, and is never whole in memory.
+#
+# PATH is used as given: for a path that comes from a request, find the
+# file with Drogo::Static::resolve(DIRECTORY, REQUESTED), which refuses
+# what leads out of the directory.
+func send_file(scalar $self, scalar $path, scalar $content_type = undef) int {
+    return 0 unless defined($path);
+
+    my str $file = "" . $path;
+    return 0 unless -f $file;
+
+    my scalar $st = core::stat($file);
+    return 0 unless defined($st);
+
+    my scalar $fh = core::open($file, "rb");
+    return 0 unless defined($fh);
+
+    my str $type = (defined($content_type) && length($content_type))
+        ? "" . $content_type : Drogo::Static::content_type($file);
+    my str $modified = Drogo::Static::http_date(int($st->{"mtime"}));
+
+    Drogo::Guts::header_set(undef, "Content-Type", $type);
+    Drogo::Guts::header_set(undef, "Last-Modified", $modified);
+
+    my scalar $since = Drogo::Guts::header_in(undef, "If-Modified-Since");
+    if (defined($since) && "" . $since eq $modified) {
+        core::close($fh);
+        Drogo::Guts::status(undef, 304);
+        return 1;
+    }
+
+    my int $size = int($st->{"size"});
+
+    if ($size <= 262144) {
+        my str $data = $size > 0 ? core::fread($fh, $size) : "";
+        core::close($fh);
+        Drogo::Guts::print(undef, $data);
+        return 1;
+    }
+
+    Drogo::Guts::start_stream(undef, $type);
+    while (1) {
+        my str $piece = core::fread($fh, 65536);
+        last unless length($piece);
+        Drogo::Guts::print(undef, $piece);
+    }
+    core::close($fh);
+
+    return 1;
 }
 
 # $self->streaming - true once start_stream has been called.

@@ -21,9 +21,11 @@ HTTP_ENTRY    = ../tracker/app_http.strada
 CHECK_PORT ?= 18091
 DATA       ?= var/sandbox.json
 
-RUN_ENV  = TRACKER_DATA=$(DATA)
+# The style sheet is in the application's own directory, which is not the
+# one the server is started in here.
+RUN_ENV  = TRACKER_DATA=$(DATA) TRACKER_PUBLIC=../tracker/public
 RUN_DEPS = sandbox
-RUN_NOTE = Sign in as ada, grace, linus or admin: there are no passwords.
+RUN_NOTE = Sign in as ada, grace, linus or admin, password: sandbox
 CLEAN    = var
 
 include $(DROGO)/drogo.mk

@@ -7,12 +7,12 @@ way a larger project wants: every module is compiled on its own
 ```
 make run        # builds, creates the sandbox, serves http://127.0.0.1:8090/
 make reset      # put the sample data back
-make check      # ../tracker's 35 curl checks against this build, on both servers
+make check      # ../tracker's 77 curl checks against this build, on both servers
 ```
 
 There is no source here, and almost no Makefile: it names the application
 and includes Drogo's `drogo.mk`, which does the building. The tracker's
-8 modules (`../tracker/lib`) are compiled into `build/src`; Drogo's own 13
+10 modules (`../tracker/lib`) are compiled into `build/src`; Drogo's own 14
 are compiled once into `../../build/lib` and shared with every other
 application built this way. Edit a page in `../tracker/lib` and run `make`
 here.
@@ -27,8 +27,8 @@ Measured on this build (2 cores, `-O1`):
 | inside a function of any tracker module (`Tracker::Admin`, `Tracker::issues`, `Tracker`, `Tracker::Page`, ...) | that module | 0.5 to 0.8 s, both links included |
 | inside a function of a Drogo module | that module | about 2 s |
 | a new function, or a changed signature | that module, then the modules that use it | a second pass |
-| first build of the application, Drogo's objects already built | the 8 tracker modules, twice | 5 s |
-| first build of Drogo's objects (once per checkout and compiler) | its 13 modules, twice | 10 s |
+| first build of the application, Drogo's objects already built | the 10 tracker modules, twice | 6 s |
+| first build of Drogo's objects (once per checkout and compiler) | its 14 modules, twice | 10 s |
 
 Times are without ccache; with it they are lower. `../tracker` compiles
 the whole program, for the library and again for the `HTTP::Server`

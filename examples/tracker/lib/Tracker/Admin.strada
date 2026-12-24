@@ -8,6 +8,8 @@ use Tracker;
 extends Tracker;
 
 use Tracker::Store;
+use Tracker::Users;
+use Tracker::Admin::users;
 
 func section(scalar $self) str {
     return "Admin";
@@ -17,10 +19,10 @@ func section(scalar $self) str {
 # class below it). Returning lets the action run; detach() answers the
 # request with what was printed here, and the action does not run.
 func before_action(scalar $self) {
-    return if $self->user() eq "admin";
+    return if $self->is_admin();
 
     $self->r()->status(403);
-    $self->page("Admins only", "<p><a href=\"/login\">Sign in</a> as <b>admin</b> to use these pages.</p>");
+    $self->page("Admins only", "<p><a href=\"/login?next=/admin/\">Sign in</a> as an admin to use these pages.</p>");
     $self->r()->detach();
 }
 
@@ -44,6 +46,8 @@ func home(scalar $self) :Index {
         . $db->{"next_id"} . ". Data file: <code>" . $self->h(Tracker::Store::path()) . "</code></p>"
         . "<table><tr><th>Author</th><th>Issues</th></tr>" . $authors . "</table>"
         . "<form method=\"post\" action=\"/admin/reset\"><p><button>Put the sample data back</button></p></form>"
+        . "<p><a href=\"/admin/users/\">Accounts</a> (" . Tracker::Users::count() . "): "
+        . "<code>" . $self->h(Tracker::Users::path()) . "</code></p>"
         . "<p><a href=\"/admin/boom\">Raise an error</a> to see the error page.</p>");
 }
 

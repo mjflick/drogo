@@ -268,8 +268,21 @@ func handler(scalar $self, hash %custom_params) scalar {
         "auto_import"   => $params->{"auto_import"},
         "auto_redirect" => $params->{"auto_redirect"},
         "mapping"       => $params->{"mapping"},
+        "static"        => $params->{"static"},
+        "root"          => $params->{"root"},
         %custom_params
     );
+}
+
+# What a path under a `static` prefix dispatches to: every dispatch class
+# inherits it. The file was found by Drogo::Static::lookup.
+func drogo_static_file(scalar $self) {
+    my array @found = Drogo::Guts::matches();
+
+    unless (scalar(@found) && Drogo::Guts::send_file(undef, $found[0])) {
+        Drogo::Guts::status(undef, 404);
+        Drogo::Guts::print(undef, "Not found\n");
+    }
 }
 
 # $self->server - the server object.

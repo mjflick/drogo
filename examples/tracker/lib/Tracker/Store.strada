@@ -26,10 +26,6 @@ func path() str {
     return $file;
 }
 
-func users() array {
-    return ("ada", "grace", "linus", "admin");
-}
-
 func sample_issue(int $id, str $title, str $body, str $state, str $author, int $age) scalar {
     return {
         "id"       => $id,

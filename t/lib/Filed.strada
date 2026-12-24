@@ -1,0 +1,31 @@
+package Filed;
+
+# For t/static.strada: its static directories are set at run time
+# (Drogo::Dispatch::setup), once the test has made them.
+
+use Drogo;
+use Drogo::Dispatch;
+
+func error(scalar $self) {
+    $self->r()->status(500);
+    $self->r()->print("error: " . $self->r()->get_error());
+}
+
+func bad_dispatch(scalar $self) {
+    $self->r()->status(404);
+    $self->r()->print("404 " . $self->r()->dispatch_error());
+}
+
+func home(scalar $self) :Index { $self->r()->print("home"); }
+
+# an action under a static prefix is never reached
+func assets(scalar $self) :ActionMatch { $self->r()->print("action"); }
+
+# send_file from an action
+func download(scalar $self) :Action {
+    my str $file = "" . $self->r()->param("f");
+    unless ($self->r()->send_file($file, "application/x-test")) {
+        $self->r()->status(404);
+        $self->r()->print("gone");
+    }
+}

@@ -165,6 +165,41 @@ error carries the same text with the request path.
 - Only the exception that aborts the action is logged; Perl's die handler
   also logs the ones an action catches itself.
 
+## Files
+
+Not in Perl's Drogo, which leaves files to the web server. A dispatch
+class can serve directories of the project:
+
+```strada
+use Drogo::Dispatch (static => { "assets" => "public", "favicon.ico" => "public/favicon.ico" });
+```
+
+`/assets/css/site.css` is then `public/css/site.css`. A key is a path
+prefix, a value a directory or one file. A relative directory is relative
+to the `root` parameter of the same line when there is one, else to the
+directory the server was started in. A request for a directory gets its
+`index.html`.
+
+- The content type comes from the file name (`Drogo::Static::set_type`
+  adds one). The response carries `Last-Modified`, and a request whose
+  `If-Modified-Since` equals it is answered 304.
+- Refused, as a 404 through `bad_dispatch`: a path component that is
+  `..`, `.` or starts with a dot (`.git`, `.env`), one with a backslash,
+  anything that lies outside the directory once symbolic links are
+  followed, anything that is not a regular file.
+- A path under a static prefix is never looked for among the actions.
+- `init` and `before_action` of the root class run for these requests
+  too, so a guard there covers the files.
+- A file up to 256 KB is an ordinary response with a `Content-Length`; a
+  larger one is streamed in 64 KB pieces (see Streaming for what each
+  server does with that).
+
+To send a file from an action: `$self->r()->send_file(PATH [, TYPE])`,
+which returns 0 when PATH is not a readable regular file. It uses PATH as
+given; for a path that comes from a request, find the file with
+`Drogo::Static::resolve(DIRECTORY, REQUESTED)`, which applies the rules
+above.
+
 ## Streaming
 
 An ordinary action prints into Drogo's buffer and the response goes out
@@ -260,6 +295,7 @@ lib/Drogo/Dispatcher/Attributes.strada  the dispatch flags, MODIFY_CODE_ATTRIBUT
 lib/Drogo/Dispatch.strada             import / setup (use Drogo::Dispatch), local_dispatch
 lib/Drogo/Guts.strada                 request lifecycle and the r() methods
 lib/Drogo/{Request,Response,RequestResponse,Cookie}.strada
+lib/Drogo/Static.strada               files of the project's directories (static => ...), content types
 lib/Drogo/Server.strada               base class for server modules
 lib/Drogo/Server/{Test,Cannoli,HTTPServer}.strada
 t/*.strada, t/lib/                    Drogo's own tests and test apps, ported
@@ -267,14 +303,14 @@ t/integration.sh                      the test app under Cannoli (.so) and HTTP:
 drogo.mk                              include for an application's Makefile (module objects, run, clean)
 mk/modules.mk                         the object build of one tree of modules, used by drogo.mk and `make lib`
 examples/                             the synopsis app, for both servers
-examples/tracker/                     a whole application: seven modules, its own Makefile, `make run`
+examples/tracker/                     a whole application: ten modules, accounts in SQLite, its own Makefile, `make run`
 examples/tracker-objects/             the same application built from module objects (strada -M)
 ```
 
 ## Tests
 
 ```
-make test          # 149 unit tests: dispatch, attributes, mapping, hooks, before_action, params, cookies, stream, client_gone
+make test          # 189 unit tests: dispatch, attributes, mapping, hooks, before_action, static, params, cookies, stream, client_gone
 make integration   # 57 checks with curl against Cannoli (.so) and HTTP::Server
 make example       # build/example_app.so, build/example_http
 ```

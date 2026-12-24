@@ -53,10 +53,28 @@ run_checks() {   # $1 = label
     has "$(curl -s -w ' %{http_code}' $B/api/issues/boom | tr '\n' ' ')" 'on purpose.* 500' "$l: API error handler (overridden)"
     is "$(code -d 'title=x' $B/api/issues/)" "401" "$l: API create needs a user"
 
+    # files of public/, served by Drogo (static => { "static" => "public" })
+    is "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' $B/static/tracker.css)" "200 text/css; charset=utf-8" "$l: static file, type from the extension"
+    is "$(curl -s $B/static/tracker.css | cmp -s - public/tracker.css && echo same)" "same" "$l: static file, byte for byte"
+    lm=$(curl -s -D - -o /dev/null $B/static/tracker.css | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: //p')
+    is "$(code -H "If-Modified-Since: $lm" $B/static/tracker.css)" "304" "$l: static file not modified"
+    is "$(code --path-as-is $B/static/../lib/Tracker.strada)" "404" "$l: static: no way out with .."
+    is "$(code $B/static/%2e%2e/lib/Tracker.strada)" "404" "$l: static: nor with an encoded one"
+    is "$(code $B/static/nothing.css)" "404" "$l: static: missing file"
+    has "$(curl -s $B/)" 'href="/static/tracker.css"' "$l: pages link the style sheet"
+
+    # accounts and sessions (SQLite)
     is "$(code $B/admin/)" "403" "$l: admin refused when signed out (mapping -> Tracker::Admin)"
-    is "$(code -c $jar -d 'user=ada' $B/login)" "303" "$l: sign in"
-    has "$(curl -s -b $jar $B/)" "signed in as <b>ada</b>" "$l: cookie read in init"
+    is "$(code -c $jar -d 'user=ada&password=wrong' $B/login)" "401" "$l: wrong password"
+    is "$(grep -c tracker_session $jar)" "0" "$l: and no cookie"
+    is "$(code -c $jar -d 'user=nobody&password=sandbox' $B/login)" "401" "$l: unknown name"
+    is "$(curl -s -c $jar -o /dev/null -w '%{http_code} %{redirect_url}' -d 'user=ada&password=sandbox&next=/issues/' $B/login)" "303 $B/issues/" "$l: sign in, back to where it was asked"
+    has "$(grep tracker_session $jar)" "#HttpOnly_" "$l: the session cookie is HttpOnly"
+    has "$(curl -s -b $jar $B/)" "signed in as <b>ada</b>" "$l: session found in init"
     is "$(code -b $jar $B/admin/)" "403" "$l: admin refused for ada"
+    is "$(code -b $jar $B/admin/users/)" "403" "$l: accounts page too (inherited before_action)"
+    is "$(code -b 'tracker_session=000000000000000000000000000000000000000000000000' $B/admin/)" "403" "$l: a made-up token is nobody"
+    is "$(curl -s -o /dev/null -w '%{redirect_url}' -d 'user=ada&password=sandbox&next=//evil.example/' $B/login)" "$B/" "$l: next leaves the site: ignored"
 
     is "$(curl -s -b $jar -o /dev/null -w '%{http_code} %{redirect_url}' -d 'title=From+the+check&body=a%2Cb' $B/issues/create)" "303 $B/issues/5" "$l: create an issue"
     has "$(curl -s $B/issues/5)" "From the check" "$l: the new issue is stored"
@@ -66,7 +84,43 @@ run_checks() {   # $1 = label
     has "$(curl -s $B/api/issues/5)" '"state":"closed"' "$l: state changed"
     has "$(curl -s -b $jar -d 'title=api+made' $B/api/issues/)" '"id":6' "$l: API create when signed in"
 
-    is "$(code -c $jar -d 'user=admin' $B/login)" "303" "$l: sign in as admin"
+    # an account of one's own
+    j2=$BUILD/check.cookies2; rm -f $j2
+    is "$(code -c $j2 -d 'user=Zoe&password=short' $B/register)" "400" "$l: register: password too short"
+    is "$(code -c $j2 -d 'user=ada&password=longenough' $B/register)" "400" "$l: register: name taken"
+    is "$(code -c $j2 -d 'user=zoe&password=first-pass' $B/register)" "303" "$l: register"
+    has "$(curl -s -b $j2 $B/account)" "Signed in as <b>zoe</b> (user), 1 session" "$l: registered and signed in"
+    is "$(code $B/account)" "303" "$l: account page needs a session"
+    is "$(code -b $j2 -d 'current=nope&new=second-pass' $B/account)" "400" "$l: password change needs the current one"
+    old=$(grep tracker_session $j2 | awk '{print $7}')
+    is "$(code -b $j2 -c $j2 -d 'current=first-pass&new=second-pass' $B/account)" "200" "$l: password changed"
+    is "$(code -b "tracker_session=$old" $B/account)" "303" "$l: the old session is signed out"
+    has "$(curl -s -b $j2 $B/account)" "<b>zoe</b>" "$l: the new one works"
+    is "$(code -d 'user=zoe&password=first-pass' $B/login)" "401" "$l: old password refused"
+    is "$(code -d 'user=zoe&password=second-pass' $B/login)" "303" "$l: new password accepted"
+    tok=$(grep tracker_session $j2 | awk '{print $7}')
+    is "$(code -b $j2 $B/logout)" "303" "$l: sign out"
+    is "$(code -b "tracker_session=$tok" $B/account)" "303" "$l: the token is dead after signing out"
+
+    # user management
+    is "$(code -c $jar -d 'user=admin&password=sandbox' $B/login)" "303" "$l: sign in as admin"
+    u=$(curl -s -b $jar $B/admin/users/)
+    has "$u" "<td>zoe</td><td>user</td>" "$l: accounts listed (Tracker::Admin::users)"
+    has "$u" "admin (you)" "$l: with the admin marked"
+    has "$(curl -s -b $jar -d 'user=bob&password=bobs-pass&admin=1' $B/admin/users/create)" "Account bob created" "$l: admin creates an account"
+    is "$(code -d 'user=bob&password=bobs-pass' $B/login)" "303" "$l: which can sign in"
+    has "$(curl -s -b $jar -d 'role=user' $B/admin/users/bob/role)" "bob is now a user" "$l: role changed"
+    has "$(curl -s -b $jar -d 'role=admin' $B/admin/users/zoe/role)" "zoe is now an admin" "$l: zoe made admin"
+    is "$(code -c $j2 -d 'user=zoe&password=second-pass' $B/login)" "303" "$l: zoe signs in"
+    is "$(code -b $j2 $B/admin/)" "200" "$l: and may use the admin pages"
+    has "$(curl -s -b $jar -d 'password=reset-pass' $B/admin/users/zoe/password)" "sessions were signed out" "$l: admin sets a password"
+    is "$(code -b $j2 $B/admin/)" "403" "$l: zoe's session ended with it"
+    has "$(curl -s -b $jar -w ' %{http_code}' -d '' $B/admin/users/admin/delete | tr '\n' ' ')" "Delete your own account.* 400" "$l: no deleting yourself"
+    has "$(curl -s -b $jar -d '' $B/admin/users/zoe/delete)" "Account zoe deleted" "$l: account deleted"
+    has "$(curl -s -b $jar -w ' %{http_code}' -d 'role=user' $B/admin/users/admin/role | tr '\n' ' ')" "The last admin stays an admin.* 400" "$l: the last admin stays"
+    is "$(code -d 'user=zoe&password=reset-pass' $B/login)" "401" "$l: a deleted account cannot sign in"
+    has "$(curl -s -b $jar -w ' %{http_code}' -d '' $B/admin/users/ghost/delete | tr '\n' ' ')" "No account ghost.* 400" "$l: unknown account"
+
     has "$(curl -s -b $jar $B/admin/)" "6 issues, 3 comments" "$l: admin page"
     has "$(curl -s -b $jar -w ' %{http_code}' $B/admin/boom | tr '\n' ' ')" 'on purpose.* 500' "$l: error handler (Tracker's)"
     is "$(code -b $jar -d '' $B/admin/reset)" "303" "$l: reset"
@@ -75,7 +129,7 @@ run_checks() {   # $1 = label
 
 serve() {   # $1 = label, rest = command
     l=$1; shift
-    rm -f $BUILD/check.json $BUILD/check.json.lock
+    rm -f $BUILD/check.json $BUILD/check.json.lock $BUILD/check.users.db
     TRACKER_DATA=$BUILD/check.json "$@" >$BUILD/check.$l.log 2>&1 &
     pid=$!
     if wait_up; then

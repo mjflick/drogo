@@ -33,7 +33,8 @@ build/tracker_http: app_http.strada $(SOURCES)
 	@mkdir -p build
 	$(STRADA) $(FLAGS) app_http.strada -o $@
 
-# The sandbox is one JSON file. It is made on the first run and then kept:
+# The sandbox is a JSON file (the issues) and an SQLite database beside it
+# (accounts and sessions). They are made on the first run and then kept:
 # what you add stays until `make reset`.
 $(DATA): | build/tracker_http
 	@mkdir -p $(dir $(DATA))
@@ -48,11 +49,11 @@ reset: build/tracker_http
 ifeq ($(SERVER),cannoli)
 run: build/tracker.so sandbox
 	@echo "Tracker sandbox: http://127.0.0.1:$(PORT)/   (Cannoli; Ctrl-C stops it)"
-	@echo "Sign in as ada, grace, linus or admin: there are no passwords."
+	@echo "Sign in as ada, grace, linus or admin, password: sandbox"
 	@TRACKER_DATA=$(DATA) $(CANNOLI) --library ./build/tracker.so --dev -p $(PORT)
 else
 run: build/tracker_http sandbox
-	@echo "Sign in as ada, grace, linus or admin: there are no passwords. Ctrl-C stops it."
+	@echo "Sign in as ada, grace, linus or admin, password: sandbox Ctrl-C stops it."
 	@TRACKER_DATA=$(DATA) ./build/tracker_http $(PORT)
 endif
 

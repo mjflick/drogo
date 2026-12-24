@@ -1,0 +1,175 @@
+package Drogo::Static;
+version "0.27.0";
+
+# Drogo::Static - files served from directories of the project. (An
+# addition to Perl's Drogo, which leaves files to the web server.)
+#
+#   use Drogo::Dispatch (static => { "assets" => "public" });
+#
+# serves /assets/css/site.css from public/css/site.css. A key is a path
+# prefix (without slashes at its ends); a value is a directory, or one
+# file ("favicon.ico" => "public/favicon.ico"). A relative directory is
+# relative to the `root` parameter of the same line when there is one,
+# else to the directory the server was started in.
+#
+# A request for a directory gets its index.html. A path under a static
+# prefix that names no servable file goes to bad_dispatch; it is never
+# looked for among the actions.
+#
+# What is refused, as "no such file":
+#   - a path component that is "..", ".", or starts with "." (.git, .env)
+#   - a component with a backslash or a NUL byte
+#   - anything that, symbolic links followed, lies outside the directory
+#   - anything that is not a regular file
+#
+# The functions here find the file; Drogo::Guts::send_file sends it.
+
+# The longest key of $static that $path starts with, as
+# { "file" => PATH } or { "miss" => REASON }; undef when no key applies.
+func lookup(scalar $static, str $path, scalar $root = undef) scalar {
+    return undef unless ref($static) eq "HASH";
+
+    my str $rel = $path;
+    $rel =~ s/^\/+//;
+
+    my str $best = "";
+    my int $found = 0;
+    foreach my str $key (keys(%{$static})) {
+        my str $prefix = $key;
+        $prefix =~ s/^\/+//;
+        $prefix =~ s/\/+$//;
+        next if $prefix eq "";
+
+        next unless ($rel eq $prefix || index($rel, $prefix . "/") == 0);
+        next if ($found && length($prefix) <= length($best));
+
+        $best  = $key;
+        $found = 1;
+    }
+    return undef unless $found;
+
+    my str $prefix = $best;
+    $prefix =~ s/^\/+//;
+    $prefix =~ s/\/+$//;
+
+    my str $rest = substr($rel, length($prefix));
+    $rest =~ s/^\/+//;
+
+    my str $target = "" . $static->{$best};
+    if (defined($root) && length($root) && substr($target, 0, 1) ne "/") {
+        $target = $root . "/" . $target;
+    }
+
+    my scalar $file = Drogo::Static::resolve($target, $rest);
+    return { "file" => $file } if defined($file);
+
+    return { "miss" => "no file for '" . $rest . "' under " . $target
+        . " (static prefix '" . $prefix . "')" };
+}
+
+# The file $rest names under $base, or undef. $base may itself be a file,
+# which then answers only an empty $rest.
+func resolve(str $base, str $rest) scalar {
+    return undef if index($base, "\0") >= 0;
+
+    if (-f $base) {
+        return undef unless $rest eq "";
+        return $base;
+    }
+    return undef unless -d $base;
+
+    my array @parts = ();
+    foreach my str $part (split("/", $rest)) {
+        next if $part eq "";
+        return undef if substr($part, 0, 1) eq ".";
+        return undef if index($part, "\\") >= 0;
+        return undef if index($part, "\0") >= 0;
+        push(@parts, $part);
+    }
+
+    my str $full = $base;
+    $full =~ s/\/+$//;
+    $full = $full . "/" . join("/", @parts) if scalar(@parts);
+
+    if (-d $full) {
+        $full = $full . "/index.html";
+    }
+    return undef unless -f $full;
+
+    # symbolic links followed, the file must still be inside the directory
+    my scalar $real_base = core::realpath($base);
+    my scalar $real_full = core::realpath($full);
+    return undef unless (defined($real_base) && defined($real_full));
+    return undef unless (length($real_base) && length($real_full));
+
+    my str $inside = "" . $real_base;
+    $inside = $inside . "/" unless substr($inside, length($inside) - 1, 1) eq "/";
+    return undef unless index("" . $real_full, $inside) == 0;
+
+    return $full;
+}
+
+our hash %types = (
+    "html" => "text/html; charset=utf-8",
+    "htm"  => "text/html; charset=utf-8",
+    "css"  => "text/css; charset=utf-8",
+    "js"   => "text/javascript; charset=utf-8",
+    "mjs"  => "text/javascript; charset=utf-8",
+    "json" => "application/json",
+    "map"  => "application/json",
+    "txt"  => "text/plain; charset=utf-8",
+    "csv"  => "text/csv; charset=utf-8",
+    "xml"  => "application/xml",
+    "svg"  => "image/svg+xml",
+    "png"  => "image/png",
+    "jpg"  => "image/jpeg",
+    "jpeg" => "image/jpeg",
+    "gif"  => "image/gif",
+    "webp" => "image/webp",
+    "avif" => "image/avif",
+    "ico"  => "image/x-icon",
+    "woff" => "font/woff",
+    "woff2" => "font/woff2",
+    "ttf"  => "font/ttf",
+    "otf"  => "font/otf",
+    "pdf"  => "application/pdf",
+    "zip"  => "application/zip",
+    "gz"   => "application/gzip",
+    "wasm" => "application/wasm",
+    "mp3"  => "audio/mpeg",
+    "mp4"  => "video/mp4",
+    "webm" => "video/webm"
+);
+
+# The content type for a file name, by its extension.
+func content_type(str $path) str {
+    my str $name = $path;
+    my int $slash = rindex($name, "/");
+    $name = substr($name, $slash + 1) if $slash >= 0;
+
+    my int $dot = rindex($name, ".");
+    return "application/octet-stream" if $dot < 0;
+
+    my str $ext = lc(substr($name, $dot + 1));
+    return $types{$ext} if exists($types{$ext});
+    return "application/octet-stream";
+}
+
+# Drogo::Static::set_type("md", "text/markdown; charset=utf-8")
+func set_type(str $ext, str $type) void {
+    $types{lc($ext)} = $type;
+}
+
+# An HTTP date: "Thu, 24 Dec 2026 20:40:35 GMT".
+func http_date(int $epoch) str {
+    my hash %tm = core::gmtime($epoch);
+    my array @days = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat");
+    my array @months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+    my int $year = $tm{"year"};
+    $year = $year + 1900 if $year < 1900;
+
+    return sprintf("%s, %02d %s %04d %02d:%02d:%02d GMT",
+        $days[$tm{"wday"}], $tm{"mday"}, $months[$tm{"mon"}], $year,
+        $tm{"hour"}, $tm{"min"}, $tm{"sec"});
+}

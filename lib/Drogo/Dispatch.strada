@@ -26,11 +26,17 @@ version "0.27.0";
 #       the tree to an entirely different class.
 #   auto_import - accepted and ignored: a compiled program has every module
 #       already.
+#   static - { "path prefix" => "directory" }: serve the files of a
+#       directory of the project (or one file). Not in Perl's Drogo; see
+#       Drogo::Static.
+#   root - the directory relative `static` directories are in (default:
+#       the directory the server was started in).
 #
 # setup makes the class a Drogo::Dispatcher (keeping its other parents),
 # which gives it handler(), r(), request(), response(), server().
 
 use Drogo::Guts;
+use Drogo::Static;
 use Drogo::Dispatcher;
 use Drogo::Server::Test;
 
@@ -93,6 +99,37 @@ func local_dispatch(scalar $server, hash %params) scalar {
     # trim the app_path off $path, when applicable
     if ($app_path ne "" && index($path, $app_path) == 0) {
         $path = substr($path, length($app_path));
+    }
+
+    # files of the project's directories (static => { prefix => directory })
+    if ($params{"static"}) {
+        my scalar $found = Drogo::Static::lookup($params{"static"}, $path, $params{"root"});
+
+        if (defined($found) && defined($found->{"file"})) {
+            Drogo::Guts::set_dispatch_error(undef, "");
+
+            return Drogo::Guts::dispatch(
+                $self,
+                "class"        => $class,
+                "method"       => "drogo_static_file",
+                "base_class"   => $class,
+                "dispatch_url" => $path,
+                "bless"        => 1,
+                "post_args"    => [$found->{"file"}]
+            );
+        }
+
+        if (defined($found)) {
+            Drogo::Guts::set_dispatch_error(undef,
+                "nothing dispatches " . $path . ": " . $found->{"miss"});
+
+            return Drogo::Guts::dispatch(
+                $self,
+                "class"  => $class,
+                "method" => "bad_dispatch",
+                "bless"  => 1
+            );
+        }
     }
 
     my scalar $dispatch_data = Drogo::Dispatcher::dig_for_dispatch(

@@ -1,0 +1,130 @@
+# Files served from directories (static => { prefix => directory }) and
+# $self->r()->send_file.
+
+use Test;
+use Drogo;
+use Filed;
+
+package main;
+
+func main() int {
+    my str $top = core::mkdtemp("/tmp/drogo-static-XXXXXX");
+    my str $pub = $top . "/public";
+    core::mkdir($pub, 493);
+    core::mkdir($pub . "/css", 493);
+    core::mkdir($pub . "/docs", 493);
+    core::mkdir($pub . "/.git", 493);
+
+    core::spew($pub . "/css/site.css", "body { color: red }\n");
+    core::spew($pub . "/docs/index.html", "<p>docs</p>");
+    core::spew($pub . "/.env", "SECRET=1");
+    core::spew($pub . "/.git/config", "git");
+    core::spew($pub . "/noext", "plain");
+    core::spew($top . "/secret.txt", "outside");
+    core::spew($top . "/favicon.ico", "icon");
+    core::symlink($top . "/secret.txt", $pub . "/leak.txt");
+    core::symlink($pub . "/css/site.css", $pub . "/alias.css");
+
+    # every byte value, and a file large enough to be streamed
+    my str $bin = "";
+    my int $i = 0;
+    while ($i < 256) { $bin .= core::byte($i); $i = $i + 1; }
+    core::spew($pub . "/all.bin", $bin);
+
+    my str $big = "";
+    $i = 0;
+    while ($i < 5000) { $big .= $bin; $i = $i + 1; }      # 1.28 MB
+    core::spew($pub . "/big.bin", $big);
+
+    Drogo::Dispatch::setup("Filed",
+        "static" => { "assets" => $pub, "favicon.ico" => $top . "/favicon.ico", "rel" => "public" },
+        "root"   => $top);
+
+    my scalar $r = Filed->handler("uri" => "/assets/css/site.css");
+    Test::is($r->{"output"}, "body { color: red }\n", "a file under the prefix");
+    Test::is_num($r->{"status"}, 200, "status 200");
+    Test::is($r->{"http_header"}, "text/css; charset=utf-8", "content type from the extension");
+    Test::like("" . $r->{"headers_out"}->{"Last-Modified"}, "^\\w{3}, \\d\\d \\w{3} \\d{4} \\d\\d:\\d\\d:\\d\\d GMT\$", "Last-Modified");
+
+    # not modified
+    my str $stamp = "" . $r->{"headers_out"}->{"Last-Modified"};
+    $r = Filed->handler("uri" => "/assets/css/site.css", "headers_in" => { "If-Modified-Since" => $stamp });
+    Test::is_num($r->{"status"}, 304, "If-Modified-Since: 304");
+    Test::is($r->{"output"}, "", "and no body");
+    $r = Filed->handler("uri" => "/assets/css/site.css",
+        "headers_in" => { "If-Modified-Since" => "Thu, 01 Jan 1970 00:00:00 GMT" });
+    Test::is_num($r->{"status"}, 200, "another date: the file");
+
+    # a directory is its index.html
+    $r = Filed->handler("uri" => "/assets/docs/");
+    Test::is($r->{"output"}, "<p>docs</p>", "directory: index.html");
+    Test::is($r->{"http_header"}, "text/html; charset=utf-8", "html type");
+    $r = Filed->handler("uri" => "/assets/css/");
+    Test::is_num($r->{"status"}, 404, "directory without index.html: 404");
+
+    # one file, and a directory relative to root
+    $r = Filed->handler("uri" => "/favicon.ico");
+    Test::is($r->{"output"}, "icon", "a prefix that names one file");
+    Test::is($r->{"http_header"}, "image/x-icon", "its type");
+    $r = Filed->handler("uri" => "/rel/noext");
+    Test::is($r->{"output"}, "plain", "relative directory, under root");
+    Test::is($r->{"http_header"}, "application/octet-stream", "no extension: octet-stream");
+
+    # bytes come through unchanged, buffered and streamed
+    $r = Filed->handler("uri" => "/assets/all.bin");
+    Test::ok($r->{"output"} eq $bin, "all 256 byte values, buffered");
+    Test::is_num(core::byte_length($r->{"output"}), 256, "256 bytes");
+    $r = Filed->handler("uri" => "/assets/big.bin");
+    Test::ok($r->{"output"} eq $big, "a 1.28 MB file, streamed");
+    Test::is_num(core::byte_length($r->{"output"}), 1280000, "1280000 bytes");
+
+    # refused
+    foreach my str $bad ("/assets/../secret.txt", "/assets/css/../../secret.txt", "/assets/.env",
+        "/assets/.git/config", "/assets/leak.txt", "/assets/nothing.css", "/assets/css/site.css/x",
+        "/assets/..", "/assets/css\\site.css")
+    {
+        $r = Filed->handler("uri" => $bad);
+        Test::is_num($r->{"status"}, 404, "refused: " . $bad);
+    }
+    Test::like($r->{"output"}, "404 nothing dispatches /assets/css.site.css: no file for", "dispatch_error names the miss");
+    $r = Filed->handler("uri" => "/assets/leak.txt");
+    Test::unlike($r->{"output"}, "outside", "a link out of the directory is not followed");
+
+    # a link that stays inside is served
+    $r = Filed->handler("uri" => "/assets/alias.css");
+    Test::is($r->{"output"}, "body { color: red }\n", "a link inside the directory");
+
+    # the prefix wins over an action of the same name; other paths dispatch
+    $r = Filed->handler("uri" => "/assets/whatever");
+    Test::is_num($r->{"status"}, 404, "under a static prefix, actions are not looked for");
+    $r = Filed->handler("uri" => "/assetsx");
+    Test::is_num($r->{"status"}, 404, "a longer name is not under the prefix");
+    $r = Filed->handler("uri" => "/");
+    Test::is($r->{"output"}, "home", "other paths dispatch as before");
+
+    # send_file from an action
+    $r = Filed->handler("uri" => "/download", "args" => "f=" . $pub . "/noext");
+    Test::is($r->{"output"}, "plain", "send_file from an action");
+    Test::is($r->{"http_header"}, "application/x-test", "with a given content type");
+    $r = Filed->handler("uri" => "/download", "args" => "f=" . $pub . "/missing");
+    Test::is_num($r->{"status"}, 404, "send_file returns 0 for a missing file");
+    $r = Filed->handler("uri" => "/download", "args" => "f=" . $pub);
+    Test::is_num($r->{"status"}, 404, "and for a directory");
+
+    Test::is(Drogo::Static::content_type("/x/Photo.JPG"), "image/jpeg", "extension case");
+    Test::is(Drogo::Static::http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT", "http_date");
+
+    # leave nothing behind
+    foreach my str $f ("/public/css/site.css", "/public/docs/index.html", "/public/.env", "/public/.git/config",
+        "/public/noext", "/public/leak.txt", "/public/alias.css", "/public/all.bin", "/public/big.bin",
+        "/secret.txt", "/favicon.ico")
+    {
+        core::unlink($top . $f);
+    }
+    foreach my str $d ("/public/css", "/public/docs", "/public/.git", "/public", "") {
+        core::rmdir($top . $d);
+    }
+    Test::ok(!(-e $top), "the scratch directory is gone");
+
+    return Test::done_testing();
+}

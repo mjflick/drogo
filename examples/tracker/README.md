@@ -6,15 +6,36 @@ whose classes subclass each other.
 ```
 make run        # builds, creates the sandbox, serves http://127.0.0.1:8090/
 make reset      # put the sample data back
-make check      # 35 curl checks, on HTTP::Server and under Cannoli
+make check      # 77 curl checks, on HTTP::Server and under Cannoli
 ```
 
 `make run` serves it with Cannoli when `~/p/cannoli/cannoli` exists
 (`CANNOLI=...`), otherwise with Strada's own `HTTP::Server`
 (`make run SERVER=http` forces that). `PORT=8091 make run` picks another
-port. Sign in as `ada`, `grace`, `linus` or `admin`; there are no
-passwords. The sandbox is one JSON file, `var/sandbox.json`: what you add
-stays until `make reset`.
+port. Sign in as `ada`, `grace`, `linus` or `admin`, password `sandbox`,
+or create an account at `/register`. The sandbox is two files: the issues
+in `var/sandbox.json` and the accounts and sessions in an SQLite database,
+`var/sandbox.users.db`. What you add stays until `make reset`.
+
+## Accounts
+
+- **Passwords** are stored as crypt(3) hashes (SHA-512, salted), made and
+  checked by Strada's `crypt` module. The password itself is never stored.
+- **Signing in** makes a session: 48 random hex digits in the `sessions`
+  table, sent as the cookie `tracker_session` (HttpOnly, SameSite=Lax,
+  seven days). `Tracker::init` looks the token up on every request.
+  Signing out deletes the session, so a copied cookie stops working.
+- **`/register`** creates an account, **`/account`** changes one's own
+  password (which signs out the account's other sessions).
+- **`/admin/users/`** is for admins: list, create, make admin or user, set
+  a password, delete. The last admin cannot be removed or demoted.
+- Each server process opens its own SQLite connection on first use, so it
+  works the same under Cannoli's worker processes and in the single
+  `HTTP::Server` process. It needs SQLite support in Strada (`./configure`
+  finds `libsqlite3-dev`) and libcrypt.
+- Not there, because this is a sandbox: protection against forged form
+  posts beyond SameSite, a limit on sign-in attempts, the `secure` cookie
+  flag (it is served over plain HTTP).
 
 It needs a Strada with function attributes and `use` calling `import`
 (2026-12-24 or later). The Makefile uses `~/p/strada-lang/strada` when
@@ -24,20 +45,25 @@ that exists, else `strada` from the PATH (`STRADA=...`).
 
 ```
 Tracker::Page                 layout, escaping, user, fields, redirect   (plain class)
-  Tracker                     /  /login  /logout  /status/health         (dispatch class)
+  Tracker                     /  /login  /logout  /register  /account  /status/health  (dispatch class)
     Tracker::issues           /issues/  /issues/create  /issues/12  /issues/12/close
       Tracker::issues::export /issues/export/ (CSV stream)  /issues/export/json
     Tracker::api              /api/   and a catch-all for unknown API paths
       Tracker::api::issues    /api/issues/  /api/issues/12
     Tracker::Admin            /admin/  /admin/reset  /admin/boom
+      Tracker::Admin::users   /admin/users/  /admin/users/create  /admin/users/NAME/role ...
 Tracker::Store                the JSON file (not a page class)
+Tracker::Users                accounts and sessions in SQLite (not a page class)
+public/tracker.css            served by Drogo at /static/tracker.css
 ```
 
 What each one shows:
 
 - **`Tracker`** has the one `use Drogo::Dispatch (...)` line of the
-  application, and the hooks every request runs through: `init` (reads the
-  sign-in cookie), `cleanup` (writes a log line), `error`, `bad_dispatch`.
+  application, and the hooks every request runs through: `init` (finds
+  the signed-in user from the session cookie), `cleanup` (writes a log
+  line), `error`, `bad_dispatch`. The same line has `static => { "static"
+  => "public" }`, which makes Drogo serve the style sheet.
   Its subclasses are dispatch classes because they extend it; their
   functions carry attributes with no further set-up.
 - **`Tracker::issues`** is found by its name: `/issues/...` looks in
@@ -47,6 +73,8 @@ What each one shows:
   `start_stream`.
 - **`Tracker::Admin`** guards all its pages with one `before_action`,
   which Drogo runs before every action of the class.
+- **`Tracker::Admin::users`** extends it and so inherits the guard without
+  a line of its own.
 - **`Tracker::api`** overrides `init` (calling `SUPER::init`) and `error`,
   so its whole part of the tree answers in JSON. Its `:ActionRegex('^.+$')`
   catches unknown API paths: Drogo asks the deepest class first and walks
