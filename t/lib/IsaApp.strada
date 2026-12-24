@@ -1,0 +1,14 @@
+package IsaApp;
+
+# Perl: use base 'SomeBase'; use Drogo::Dispatch;
+use SomeBase;
+use Drogo;
+
+extends SomeBase;
+
+use Drogo::Dispatch;
+
+func home(scalar $self) :Index { $self->r()->print($self->inherited_method()); }
+
+func error(scalar $self)        { $self->r()->status(500); }
+func bad_dispatch(scalar $self) { $self->r()->status(404); }

@@ -1,0 +1,146 @@
+package Drogo::Dispatch;
+version "0.27.0";
+
+# Drogo::Dispatch - dispatching framework for Drogo.
+#
+# Perl:
+#     package Example::App;
+#     use Drogo::Dispatch( auto_redirect => 1, mapping => { tornado => 'Tornado::App' } );
+#
+# Strada:
+#     package Example::App;
+#     use Drogo;
+#     use Drogo::Dispatch (auto_redirect => 1, mapping => { tornado => "Tornado::App" });
+#
+# `use Drogo::Dispatch;` calls import() below with the package the line is
+# in. Drogo::Dispatch::setup(CLASS, PARAMS) does the same for a class named
+# at run time; `use Drogo::Dispatch ();` loads the module and sets nothing up.
+#
+# Parameters:
+#   import_drogo_methods - make the Drogo::Guts methods callable on the
+#       dispatched object itself ($self->print), which is deprecated.
+#   auto_redirect - redirect requests for an index that lack a trailing
+#       slash to the slashed form.
+#   app_path - path prefix to strip from the request URI before dispatching.
+#   mapping - { "path prefix" => "Other::Class" }: dispatch that part of
+#       the tree to an entirely different class.
+#   auto_import - accepted and ignored: a compiled program has every module
+#       already.
+#
+# setup makes the class a Drogo::Dispatcher (keeping its other parents),
+# which gives it handler(), r(), request(), response(), server().
+
+use Drogo::Guts;
+use Drogo::Dispatcher;
+use Drogo::Server::Test;
+
+extends Drogo::Dispatcher;
+
+our hash %class_params = ();   # class => the parameters given to setup
+
+func setup(str $caller, hash %params) void {
+    my str $class = "" . ($params{"class"} || $caller);
+
+    # add, rather than replace, so a class with other parents keeps them
+    inherit($class, "Drogo::Dispatcher")
+        unless UNIVERSAL::isa($class, "Drogo::Dispatcher");
+
+    # import_drogo_methods is deprecated
+    if ($params{"import_drogo_methods"} && !UNIVERSAL::isa($class, "Drogo::Guts")) {
+        inherit($class, "Drogo::Guts");
+    }
+
+    my hash %copy = %params;
+    $class_params{$class} = \%copy;
+}
+
+# `use Drogo::Dispatch (PARAMS);` in an application class: Strada calls
+# this with the package the `use` line is in.
+func import(str $caller, hash %params) void {
+    Drogo::Dispatch::setup($caller, %params);
+}
+
+# The class whose setup() applies to $class: itself, or the class it
+# inherits handler() from.
+func dispatch_class(str $class) str {
+    return $class if exists($class_params{$class});
+
+    foreach my str $candidate (sort(keys(%class_params))) {
+        return $candidate if UNIVERSAL::isa($class, $candidate);
+    }
+
+    return $class;
+}
+
+func params_for(str $class) scalar {
+    return $class_params{$class} // {};
+}
+
+# where do we dispatch to
+func local_dispatch(scalar $server, hash %params) scalar {
+    my scalar $self  = $server;
+    my str $class    = "" . $params{"class"};
+    my str $app_path = "" . ($params{"app_path"} || "");
+
+    # self should be a server object, if it's not create a fake one
+    unless (ref($self)) {
+        $self = Drogo::Server::Test::new("Drogo::Server::Test", %params);
+    }
+
+    my scalar $uri = defined($params{"uri"}) ? $params{"uri"} : $self->uri();
+    my str $path = defined($uri) ? "" . $uri : "";
+
+    # trim the app_path off $path, when applicable
+    if ($app_path ne "" && index($path, $app_path) == 0) {
+        $path = substr($path, length($app_path));
+    }
+
+    my scalar $dispatch_data = Drogo::Dispatcher::dig_for_dispatch(
+        "Drogo::Dispatch",
+        "class"   => $class,
+        "path"    => $path,
+        "mapping" => $params{"mapping"}
+    );
+
+    # ensure indexes always end in a slash
+    if ($params{"auto_redirect"} && $dispatch_data->{"index"} && $path !~ /\/$/) {
+        my scalar $script_name = $self->can("script_name") ? $self->script_name() : "";
+        $script_name = "" unless defined($script_name);
+
+        $self->status(302);
+        $self->header_out("Location", $script_name . $self->uri() . "/");
+        $self->send_http_header("text/html");
+
+        return $self->server_return(Drogo::Guts::OK());
+    }
+
+    my scalar $error = $dispatch_data->{"error"};
+
+    if ($error && $error eq "bad_dispatch") {
+        return Drogo::Guts::dispatch(
+            $self,
+            "class"  => $class,
+            "method" => "bad_dispatch",
+            "bless"  => 1
+        );
+    } elsif ($error) {
+        return Drogo::Guts::dispatch(
+            $self,
+            "class"  => $class,
+            "method" => "error",
+            "error"  => $error,
+            "bless"  => 1
+        );
+    }
+
+    # prepare to dispatch for real
+    return Drogo::Guts::dispatch(
+        $self,
+        "class"        => $dispatch_data->{"class"},
+        "method"       => $dispatch_data->{"method"},
+        "base_class"   => $class,
+        "dispatch_url" => $dispatch_data->{"dispatch_url"},
+        "bless"        => 1,
+        "post_args"    => ($dispatch_data->{"post_args"} || [])
+    );
+}

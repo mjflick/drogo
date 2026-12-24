@@ -1,0 +1,89 @@
+package Example::App;
+
+# The application of Drogo's synopsis (perldoc Drogo), in Strada.
+
+use Drogo;
+use Drogo::Dispatch;
+
+func init(scalar $self) {
+    $self->{"foo"} = "bar";
+}
+
+func error(scalar $self) {
+    $self->r()->status(500);
+    $self->r()->header("text/plain");
+    $self->r()->print("error: " . $self->r()->get_error());
+}
+
+func bad_dispatch(scalar $self) {
+    $self->r()->status(404);
+    $self->r()->print("no such page");
+}
+
+# referenced by /
+func primary(scalar $self) :Index {
+    # $self->r() is a shared response/request object
+    # $self->request() / req() gives a request object
+    # $self->response() / res() gives a response object
+    # $self->dispatcher() returns the drogo object
+    # $self->server() is a server object
+
+    $self->r()->header("text/html");   # default
+    $self->r()->status(200);           # defaults to 200 anyways
+
+    $self->r()->print("Welcome!");
+    $self->r()->print("Go here: <a href=\"/moo/ville\">Mooville</a>");
+    $self->r()->detach();              # stop any dispatching now and exit
+}
+
+# referenced by /foo
+func foo(scalar $self) :Action {
+    my scalar $stuff = $self->r()->param("stuff");
+
+    $self->r()->print("Howdy! " . (defined($stuff) ? $stuff : ""));
+}
+
+# referenced by /stream_this: the response written by hand
+func stream_this(scalar $self) :Action {
+    # stop dispatcher
+    $self->dispatcher()->dispatching(0);
+
+    $self->server()->header_out("ETag", "fakeetag");
+    $self->server()->header_out("Cache-Control", "public, max-age=31536000");
+    $self->server()->send_http_header("text/html");
+    $self->server()->print("This was directly streamed");
+}
+
+# referenced by /ticker: a response sent as it is produced
+func ticker(scalar $self) :Action {
+    $self->r()->header_set("Cache-Control", "no-store");
+    $self->r()->start_stream("text/plain");
+
+    foreach my int $i (1 .. 5) {
+        $self->r()->print("tick ", $i, "\n");   # on the wire now
+        core::usleep(500000);
+    }
+}
+
+# referenced by /moo/whatever
+func moo(scalar $self) :ActionMatch {
+    my array @args = $self->r()->matches();
+
+    $self->r()->print("Howdy: " . ($args[0] // ""));
+}
+
+# referenced by /king/whatever/snake/whatever
+func beavers(scalar $self) :ActionRegex('king/(.*)/snake/(.*)') {
+    my array @args = $self->r()->matches();
+
+    $self->r()->print("roar: " . $args[0] . ", " . $args[1]);
+}
+
+# referenced by exactly /reports/daily
+func daily(scalar $self) :Path('reports/daily') {
+    # several cookies may be set on one response
+    $self->r()->cookie()->set("-name" => "a", "-value" => 1);
+    $self->r()->cookie()->set("-name" => "b", "-value" => 2);
+
+    $self->r()->print("daily report");
+}

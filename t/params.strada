@@ -1,0 +1,85 @@
+# Port of Drogo's t/params.t (plus the request/response objects)
+
+use Test;
+use Drogo;
+use TestApp;
+
+package main;
+
+func main() int {
+    Test::plan(15);
+
+    # GET query string
+    my scalar $r = TestApp->handler("uri" => "/params", "args" => "a=1&b=two&c=x&c=y");
+    Test::is($r->{"output"}, "a=1;b=two;c=x,y", "query string parameters, including repeated keys");
+    Test::is_num($r->{"status"}, 200, "status 200");
+
+    # values may contain '=' (base64, signed tokens)
+    $r = TestApp->handler("uri" => "/single", "args" => "token=abc=def==");
+    Test::is($r->{"output"}, "abc=def==", "value keeps everything after the first =");
+
+    # escaped keys and values, plus + for space
+    $r = TestApp->handler("uri" => "/params", "args" => "na%6De=J%20Doe&city=New+York&empty=");
+    Test::is($r->{"output"}, "city=New York;empty=;name=J Doe", "keys and values are unescaped");
+
+    # param() with no key lists names once each, in order of first appearance
+    $r = TestApp->handler("uri" => "/names", "args" => "z=1&a=2&z=3");
+    Test::is($r->{"output"}, "z,a", "param() lists unique names");
+
+    # missing key
+    $r = TestApp->handler("uri" => "/single", "args" => "other=1");
+    Test::is($r->{"output"}, "<undef>", "missing parameter returns nothing");
+
+    # no args at all
+    $r = TestApp->handler("uri" => "/params");
+    Test::is($r->{"output"}, "", "no parameters gives empty hash");
+
+    # POST body is parsed as parameters when there is no query string
+    $r = TestApp->handler(
+        "uri"            => "/params",
+        "request_method" => "POST",
+        "request_body"   => "a=posted&b=x%3Dy"
+    );
+    Test::is($r->{"output"}, "a=posted;b=x=y", "urlencoded POST body is parsed");
+
+    # query string wins over POST body
+    $r = TestApp->handler(
+        "uri"            => "/params",
+        "args"           => "from=query",
+        "request_method" => "POST",
+        "request_body"   => "from=body"
+    );
+    Test::is($r->{"output"}, "from=query", "query string takes precedence over body");
+
+    # JSON bodies are not parsed as parameters
+    $r = TestApp->handler(
+        "uri"            => "/params",
+        "request_method" => "POST",
+        "request_body"   => "{\"a\":1}"
+    );
+    Test::is($r->{"output"}, "", "JSON body is left alone");
+
+    # request info
+    $r = TestApp->handler(
+        "uri"            => "/info",
+        "request_method" => "POST",
+        "request_body"   => "x=1",
+        "remote_addr"    => "10.1.2.3"
+    );
+    Test::is($r->{"output"}, "POST|10.1.2.3|/info|", "request method, remote address and uri are exposed");
+
+    # a GET to the same uri after a POST does not see stale parameters
+    $r = TestApp->handler("uri" => "/params");
+    Test::is($r->{"output"}, "", "parameter cache is per request");
+
+    # ActionRegex captures arrive through matches (TestApp::dash)
+    $r = TestApp->handler("uri" => "/dash-7-up");
+    Test::is($r->{"output"}, "7,up", "ActionRegex captures are the matches");
+
+    # $self->req() / $self->res()
+    $r = TestApp->handler("uri" => "/objects", "args" => "a=b");
+    Test::is($r->{"output"}, "GET:/objects:b", "request and response objects work");
+    Test::is($r->{"status"} . " " . $r->{"http_header"}, "202 text/plain", "response object sets status and content type");
+
+    return Test::done_testing();
+}

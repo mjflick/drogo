@@ -1,0 +1,7 @@
+package Redirecting::sub;
+
+# Perl: use base 'Redirecting';
+use Redirecting;
+extends Redirecting;
+
+func home(scalar $self) :Index { $self->r()->print("sub index"); }

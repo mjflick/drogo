@@ -1,0 +1,182 @@
+package TestApp;
+
+use Drogo;
+
+our array @calls = ();
+
+use Drogo::Dispatch;
+
+func init(scalar $self) {
+    push(@calls, "init");
+    $self->{"inited"} = 1;
+
+    die("init failed\n") if $self->r()->uri() =~ /init_boom/;
+}
+
+func cleanup(scalar $self) {
+    push(@calls, "cleanup");
+}
+
+func error(scalar $self) {
+    push(@calls, "error");
+
+    my scalar $error = $self->r()->get_error();
+    $error = "" unless defined($error);
+
+    die("error handler failed\n") if $error =~ /double/;
+
+    $self->r()->status(500);
+    $self->r()->print("error: " . $error);
+}
+
+func bad_dispatch(scalar $self) {
+    $self->r()->status(404);
+    $self->r()->print("not found");
+}
+
+func home(scalar $self) :Index {
+    push(@calls, "home");
+    $self->r()->print("index");
+}
+
+func inited(scalar $self) :Action {
+    $self->r()->print($self->{"inited"} ? "yes" : "no");
+}
+
+func params(scalar $self) :Action {
+    my scalar $p = $self->r()->param_hash();
+    my array @out = ();
+
+    foreach my str $key (sort(keys(%{$p}))) {
+        my scalar $v = $p->{$key};
+        push(@out, $key . "=" . (ref($v) ? join(",", @{$v}) : $v));
+    }
+
+    $self->r()->print(join(";", @out));
+}
+
+func names(scalar $self) :Action {
+    $self->r()->print(join(",", $self->r()->param()));
+}
+
+func single(scalar $self) :Action {
+    my scalar $value = $self->r()->param("token");
+    $self->r()->print(defined($value) ? $value : "<undef>");
+}
+
+func cookies(scalar $self) :Action {
+    my hash %cookies = $self->r()->cookie()->read();
+    my array @out = ();
+
+    foreach my str $name (sort(keys(%cookies))) {
+        push(@out, $name . "=" . $cookies{$name}->value());
+    }
+    $self->r()->print(join(",", @out));
+
+    $self->r()->cookie()->set("-name" => "first",  "-value" => "one");
+    $self->r()->cookie()->set("-name" => "second", "-value" => "two");
+}
+
+func headers(scalar $self) :Action {
+    $self->r()->header_set("X-One",   "a");
+    $self->r()->header_set("X-One",   "b");
+    $self->r()->header_add("X-Multi", "1");
+    $self->r()->header_add("X-Multi", "2");
+    $self->r()->header("text/plain");
+    $self->r()->print("headers");
+}
+
+func boom(scalar $self) :Action {
+    die("kaboom\n");
+}
+
+func boom_after_eval(scalar $self) :Action {
+    try { die("harmless\n"); } catch ($e) {
+        # caught on purpose: the test is about what follows
+    }
+    die("fatal\n");
+}
+
+func double_boom(scalar $self) :Action {
+    die("double trouble\n");
+}
+
+func init_boom(scalar $self) :Action {
+    $self->r()->print("should not run");
+}
+
+func detaching(scalar $self) :Action {
+    $self->r()->print("before");
+    $self->r()->detach();
+    $self->r()->print("after");
+}
+
+func streaming(scalar $self) :Action {
+    $self->dispatcher()->dispatching(0);
+    $self->server()->status(201);
+    $self->server()->header_out("X-Stream", "yes");
+    $self->server()->send_http_header("text/plain");
+    $self->server()->print("streamed");
+}
+
+func info(scalar $self) :Action {
+    $self->r()->print(join("|",
+        $self->r()->request_method(),
+        $self->r()->remote_addr(),
+        $self->r()->uri(),
+        $self->r()->module_url()
+    ));
+}
+
+# the request / response objects ($self->req(), $self->res())
+func objects(scalar $self) :Action {
+    $self->res()->status(202);
+    $self->res()->header("text/plain");
+    $self->response()->print($self->req()->request_method(), ":",
+        $self->request()->uri(), ":", $self->req()->param("a"));
+}
+
+# a response sent as it is produced: ?n=COUNT&size=BYTES&ms=PAUSE
+func stream(scalar $self) :Action {
+    my scalar $n    = $self->r()->param("n");
+    my scalar $size = $self->r()->param("size");
+    my scalar $ms   = $self->r()->param("ms");
+    my int $count = defined($n) ? int($n) : 3;
+    my int $pause = defined($ms) ? int($ms) : 0;
+    my str $fill  = defined($size) ? "x" x int($size) : "";
+
+    $self->r()->header_set("X-Stream", "yes");
+    $self->r()->cookie()->set("-name" => "s", "-value" => "1");
+    $self->r()->status(201);
+    $self->r()->print("head\n");            # printed before the stream starts
+    $self->r()->start_stream("text/plain");
+
+    my int $i = 1;
+    while ($i <= $count) {
+        $self->r()->print("chunk ", $i, $fill, "\n");
+        core::usleep($pause * 1000) if $pause > 0;
+        $i = $i + 1;
+    }
+    push(@calls, "stream-done");
+}
+
+# the response written by hand, without ever setting a status
+func raw(scalar $self) :Action {
+    $self->dispatcher()->dispatching(0);
+    $self->server()->send_http_header("text/plain");
+    $self->server()->print("raw");
+}
+
+func stream_boom(scalar $self) :Action {
+    $self->r()->start_stream("text/plain");
+    $self->r()->print("partial\n");
+    die("mid-stream\n");
+}
+
+func dash(scalar $self) :ActionRegex('dash-(\d+)-(\w+)') {
+    $self->r()->print(join(",", $self->r()->matches()));
+}
+
+func daily(scalar $self) :Path('reports/daily') {
+    $self->r()->print("daily report");
+}

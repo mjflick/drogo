@@ -1,0 +1,192 @@
+package Drogo::Server::Cannoli;
+version "0.27.0";
+
+# Drogo::Server::Cannoli - serve a Drogo application from Cannoli, as a
+# handler library.
+#
+#   # myapp.strada               strada --shared -L lib myapp.strada -o myapp.so
+#   use Drogo;                   cannoli --library ./myapp.so
+#   use Drogo::Server::Cannoli;
+#   use MyApp;
+#
+#   func cannoli_dispatch(scalar $c) str {
+#       return Drogo::Server::Cannoli::dispatch($c, "MyApp");
+#   }
+#
+# The server object wraps Cannoli's request object $c ($self->server()
+# ->cannoli() in an action). Under a mount ("[library] /app = myapp.so")
+# uri() is the part after the prefix and script_name() the prefix.
+#
+# Responses:
+#   - an ordinary action (output collected by Drogo, sent when the action
+#     returns) becomes one response with a Content-Length;
+#   - an action that streams ($self->r()->start_stream(), or
+#     dispatching(0) and $self->server()->print(...)) gets a chunked
+#     response: each print() is written to the client as one chunk and
+#     nothing is kept. When the client has gone, print() throws
+#     "drogo-client-gone", which ends the action.
+
+use Drogo::Server;
+use Drogo::Guts;
+
+extends Drogo::Server;
+
+func new(scalar $class, scalar $c) scalar {
+    my hash %self = (
+        "c"         => $c,
+        "variables" => {},
+        "started"   => 0,     # the chunked response has begun
+        "gone"      => 0      # a write failed: the client is gone
+    );
+    return bless(\%self, "Drogo::Server::Cannoli");
+}
+
+# Drogo::Server::Cannoli::dispatch($c, "MyApp") - answer Cannoli's request
+# with the Drogo application class. Returns $c->done().
+func dispatch(scalar $c, str $class) str {
+    my scalar $server = Drogo::Server::Cannoli::new("Drogo::Server::Cannoli", $c);
+
+    $class->handler("server" => $server);
+    $server->finish();
+
+    return $c->done();
+}
+
+# The Cannoli request object.
+func cannoli(scalar $self) scalar { return $self->{"c"}; }
+
+func uri(scalar $self) str {
+    my scalar $c = $self->{"c"};
+    my str $path = "" . $c->path_info();
+    $path = "" . $c->path() if $path eq "";
+    return $path;
+}
+
+func script_name(scalar $self) str { return "" . $self->{"c"}->script_name(); }
+
+func args(scalar $self) str { return "" . $self->{"c"}->query_string(); }
+
+func request_body(scalar $self) str { return "" . $self->{"c"}->body(); }
+
+func request_method(scalar $self) str { return "" . $self->{"c"}->method(); }
+
+func remote_addr(scalar $self) str { return "" . $self->{"c"}->remote_addr(); }
+
+func filename(scalar $self) str { return "" . $self->{"c"}->filename(); }
+
+func header_only(scalar $self) int { return $self->{"c"}->is_head() ? 1 : 0; }
+
+# A request header (case-insensitive); undef when the request has none.
+func header_in(scalar $self, scalar $what) scalar {
+    my scalar $c = $self->{"c"};
+    return undef unless $c->has_header("" . $what);
+    return $c->header("" . $what);
+}
+
+# Requests with a body go through Drogo's body handler (form parameters).
+func process_request_method(scalar $self, scalar $coderef) int {
+    my str $method = $self->request_method();
+    return 0 unless ($method eq "POST" || $method eq "PUT" || $method eq "PATCH");
+
+    $coderef->($self);
+
+    return 1;
+}
+
+func variable(scalar $self, scalar $key, scalar $value = undef) scalar {
+    if (defined($value)) {
+        $self->{"variables"}->{$key} = $value;
+        return $value;
+    }
+    return $self->{"variables"}->{$key};
+}
+
+func unescape(scalar $self, scalar $string) str {
+    return Drogo::Server::uri_unescape($string);
+}
+
+# status(404) sets the response status; without an argument returns it.
+func status(scalar $self, scalar $status = undef) scalar {
+    my scalar $c = $self->{"c"};
+    if ($status && !$self->{"started"}) {
+        $c->status(int($status));
+    }
+    return $c->get_status();
+}
+
+# Add a response header. The same name again keeps both (Set-Cookie).
+# Headers set after the response has started are too late and are dropped.
+func header_out(scalar $self, scalar $header, scalar $value) scalar {
+    return $value if $self->{"started"};
+
+    my scalar $headers  = $self->{"c"}->response_headers();
+    my scalar $existing = $headers->{$header};
+
+    if (!defined($existing)) {
+        $headers->{$header} = "" . $value;
+    } elsif (ref($existing) eq "ARRAY") {
+        push(@{$existing}, "" . $value);
+    } else {
+        $headers->{$header} = [$existing, "" . $value];
+    }
+
+    return $value;
+}
+
+# The content type. The headers go out with the first print().
+func send_http_header(scalar $self, scalar $type = undef) void {
+    return if $self->{"started"};
+    $self->{"c"}->content_type("" . $type) if (defined($type) && length($type));
+}
+
+# A complete response body (Drogo's buffered output): one response with a
+# Content-Length.
+func send_buffered(scalar $self, scalar $type, scalar $body) void {
+    $self->send_http_header($type);
+    $self->{"c"}->body_set(defined($body) ? "" . $body : "");
+}
+
+# Write to the client now: starts a chunked response on the first call and
+# sends each call's text as one chunk.
+func print(scalar $self, scalar $data = undef) void {
+    return unless (defined($data) && length($data));
+
+    die("drogo-client-gone: the client closed the connection\n") if $self->{"gone"};
+
+    my scalar $c = $self->{"c"};
+
+    # HEAD: no body, so no chunked framing either; Cannoli sends the
+    # headers when the action is done
+    return if $c->is_head();
+
+    unless ($self->{"started"}) {
+        $c->start_chunked();
+        $self->{"started"} = 1;
+    }
+
+    if ($c->write_chunk("" . $data) < 0) {
+        $self->{"gone"} = 1;
+        die("drogo-client-gone: the client closed the connection\n");
+    }
+}
+
+func rflush(scalar $self) void { }
+
+# End a streamed response.
+func finish(scalar $self) void {
+    if ($self->{"started"} == 1) {
+        $self->{"started"} = 2;
+        $self->{"c"}->end_chunked() unless $self->{"gone"};
+    }
+}
+
+# What Drogo hands back at the end of a dispatch: OK (0), or a bare HTTP
+# status (500 from a missing handler), which becomes the response status.
+func server_return(scalar $self, scalar $what = undef) scalar {
+    if ($what && $what >= 100 && !$self->{"started"}) {
+        $self->{"c"}->status(int($what));
+    }
+    return $what;
+}
+
+func cleanup(scalar $self) void { }

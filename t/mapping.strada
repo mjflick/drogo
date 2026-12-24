@@ -1,0 +1,40 @@
+# Port of Drogo's t/mapping.t
+
+use Test;
+use Drogo;
+use Mapped;
+use Prefixed;
+use Redirecting;
+use IsaApp;
+
+package main;
+
+func main() int {
+    Test::plan(15);
+
+    # mapping: a path prefix routes to a different class
+    Test::is(Mapped->handler("uri" => "/")->{"output"}, "mapped index", "unmapped index");
+    Test::is(Mapped->handler("uri" => "/tornado")->{"output"}, "tornado index", "mapped index");
+    Test::is(Mapped->handler("uri" => "/tornado/")->{"output"}, "tornado index", "mapped index with trailing slash");
+    Test::is(Mapped->handler("uri" => "/tornado/spin")->{"output"}, "spin", "mapped action");
+    Test::is(Mapped->handler("uri" => "/tornado/spin")->{"output"}, "spin", "mapped action again (cached)");
+    Test::is_num(Mapped->handler("uri" => "/tornadoes")->{"status"}, 404, "mapping requires a whole path component");
+
+    # app_path: a mount prefix is stripped before dispatch
+    Test::is(Prefixed->handler("uri" => "/app/thing")->{"output"}, "thing", "app_path stripped for actions");
+    Test::is(Prefixed->handler("uri" => "/app/")->{"output"}, "prefixed index", "app_path stripped for index");
+    Test::is(Prefixed->handler("uri" => "/thing")->{"output"}, "thing", "app_path is only stripped when present");
+
+    # auto_redirect: indexes without a trailing slash redirect
+    my scalar $r = Redirecting->handler("uri" => "/sub");
+    Test::is_num($r->{"status"}, 302, "index without trailing slash redirects");
+    Test::is($r->{"headers_out"}->{"Location"}, "/sub/", "redirect location has the slash");
+    Test::is(Redirecting->handler("uri" => "/sub/")->{"output"}, "sub index", "index with trailing slash dispatches");
+    Test::is(Redirecting->handler("uri" => "/")->{"output"}, "top index", "root index does not redirect");
+
+    # Drogo::dispatch keeps existing parents
+    Test::ok(UNIVERSAL::isa("IsaApp", "SomeBase"), "existing parent preserved");
+    Test::is(IsaApp->handler("uri" => "/")->{"output"}, "from SomeBase", "inherited method callable from action");
+
+    return Test::done_testing();
+}

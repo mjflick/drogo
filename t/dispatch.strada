@@ -1,0 +1,46 @@
+# Port of Drogo's t/dispatch.t
+
+use Test;
+use Drogo;
+use Foo;
+
+package main;
+
+func main() int {
+    Test::plan(18);
+
+    # check if we present an index
+    Test::is(Foo->handler("uri" => "/")->{"output"}, "howdy friend", "output correct");
+    Test::is_num(Foo->handler("uri" => "/")->{"status"}, 200, "default status correct");
+    Test::is(Foo->handler("uri" => "/")->{"http_header"}, "text/html", "default header is correct");
+
+    Test::is(Foo->handler("uri" => "/beaver")->{"output"}, "unicorns", "output correct for /beaver");
+    Test::is(Foo->handler("uri" => "/beaver/")->{"output"}, "unicorns", "output correct for /beaver/");
+
+    # test action matching
+    Test::is(Foo->handler("uri" => "/waffle")->{"output"}, "", "empty action match works");
+    Test::is(Foo->handler("uri" => "/waffle/queen")->{"output"}, "queen", "single item action match works");
+    Test::is(Foo->handler("uri" => "/waffle/queen/cd")->{"output"}, "queen/cd", "double item action match works");
+    Test::is(Foo->handler("uri" => "/waffle")->{"output"}, "", "empty action match works");
+    Test::is_num(Foo->handler("uri" => "/wafflesforsale")->{"status"}, 404, "action matching stays in boundaries");
+
+    # test dispatches to other pages
+    Test::is(Foo->handler("uri" => "/bar")->{"output"}, "Foo::bar's index", "cross-module dispatch works for index");
+    Test::is(Foo->handler("uri" => "/bar/moo")->{"output"}, "cows go moo", "cross-module dispatch works for action");
+    Test::is(Foo->handler("uri" => "/bar/mood")->{"output"}, "cows go moo", "cross-module dispatch works for actionmatch");
+
+    # test 404
+    Test::is_num(Foo->handler("uri" => "/badpage")->{"status"}, 404, "bad dispatching uses error sub");
+
+    # test regex dispatching
+    Test::is(Foo->handler("uri" => "/har/waffle/roop")->{"output"}, "waffle", "regex matching works");
+
+    # regex with a hyphen inside the pattern used to be truncated at the hyphen
+    Test::is(Foo->handler("uri" => "/dash-42")->{"output"}, "dash 42", "regex containing a hyphen works");
+
+    # :Path matches the whole path exactly
+    Test::is(Foo->handler("uri" => "/reports/daily")->{"output"}, "daily", "Path attribute matches");
+    Test::is_num(Foo->handler("uri" => "/reports/daily/extra")->{"status"}, 404, "Path attribute does not match a longer path");
+
+    return Test::done_testing();
+}

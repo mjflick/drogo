@@ -1,0 +1,161 @@
+package Drogo::Server::Test;
+version "0.27.0";
+
+# Drogo::Server::Test - bare implementation of a server's methods, for
+# testing.
+#
+#   my scalar $r = MyApp->handler("uri" => "/some/path", "args" => "a=1&b=2");
+#   $r->{"output"}; $r->{"status"}; $r->{"http_header"}; $r->{"headers_out"};
+#
+# Parameters (all optional):
+#   uri            => "/some/path"
+#   args           => "a=1&b=2"            query string
+#   request_method => "POST"               defaults to GET
+#   request_body   => "a=1&b=2"            body for POST requests
+#   headers_in     => { "cookie" => "..." }
+#   remote_addr    => "10.0.0.1"
+#
+# After a dispatch the object holds what the application produced: output,
+# status, http_header (content type) and headers_out.
+
+use Drogo::Server;
+
+extends Drogo::Server;
+
+our hash %SERVER_VARIABLES = ();
+
+func new(scalar $class, hash %params) scalar {
+    %SERVER_VARIABLES = ();
+
+    my hash %self = %params;
+    $self{"output"}      = "";
+    $self{"headers_out"} = {};
+
+    return bless(\%self, "Drogo::Server::Test");
+}
+
+# variable(KEY, VALUE) sets a persistent server variable; variable(KEY)
+# returns it.
+func variable(scalar $self, scalar $key, scalar $value = undef) scalar {
+    if (defined($value)) {
+        $SERVER_VARIABLES{$key} = $value;
+        return $value;
+    }
+    return $SERVER_VARIABLES{$key};
+}
+
+# The uri.
+func uri(scalar $self) scalar { return $self->{"uri"}; }
+
+# The string of arguments.
+func args(scalar $self) str {
+    my scalar $a = $self->{"args"};
+    return defined($a) ? "" . $a : "";
+}
+
+# The request body (used for posts).
+func request_body(scalar $self) str {
+    my scalar $body = $self->{"request_body"};
+    return defined($body) ? "" . $body : "";
+}
+
+# Mirrors the PSGI server: for POST requests hands control to the
+# dispatcher's body handler.
+func process_request_method(scalar $self, scalar $coderef) int {
+    return 0 unless $self->request_method() eq "POST";
+
+    $coderef->($self);
+
+    return 1;
+}
+
+# The request method (GET or POST).
+func request_method(scalar $self) str {
+    return "" . ($self->{"request_method"} || "GET");
+}
+
+# The remote address.
+func remote_addr(scalar $self) str {
+    return "" . ($self->{"remote_addr"} || "127.0.0.1");
+}
+
+func filename(scalar $self) scalar { return $self->{"filename"}; }
+
+func has_request_body(scalar $self) void { }
+
+# A request header. Lookup is case-insensitive.
+func header_in(scalar $self, scalar $what) scalar {
+    my scalar $headers = $self->{"headers_in"} || {};
+
+    return $headers->{$what} if exists($headers->{$what});
+
+    foreach my str $key (keys(%{$headers})) {
+        return $headers->{$key} if lc($key) eq lc($what);
+    }
+
+    return undef;
+}
+
+# Sets a header out. Setting the same header again keeps both values, as
+# nginx does, so headers_out holds an array reference for repeated headers.
+func header_out(scalar $self, scalar $header, scalar $value) scalar {
+    my scalar $out = $self->{"headers_out"};
+    my scalar $existing = $out->{$header};
+
+    if (!defined($existing)) {
+        $out->{$header} = $value;
+    } elsif (ref($existing) eq "ARRAY") {
+        push(@{$existing}, $value);
+    } else {
+        $out->{$header} = [$existing, $value];
+    }
+
+    return $value;
+}
+
+# Send the http header.
+func send_http_header(scalar $self, scalar $header = undef) void {
+    $self->{"http_header"} = $header;
+}
+
+# status(404) sets the output status; without an argument returns it.
+func status(scalar $self, scalar $status = undef) scalar {
+    if ($status) {
+        $self->{"status"} = $status;
+    }
+    return $self->{"status"};
+}
+
+# Print stuff to the http stream.
+func print(scalar $self, scalar $line = undef) void {
+    $self->{"output"} = $self->{"output"} . $line if defined($line);
+}
+
+func rflush(scalar $self) void { }
+
+func sleep(scalar $self, scalar $seconds) void {
+    core::sleep($seconds);
+}
+
+# True if only the header was requested.
+func header_only(scalar $self) int { return 0; }
+
+func server_returns_object(scalar $self) int { return 1; }
+
+# Unescape an encoded uri.
+func unescape(scalar $self, scalar $string) str {
+    return Drogo::Server::uri_unescape($string);
+}
+
+# What is returned to the caller at the end of a dispatch: the server
+# object itself, so a test can look at it.
+func server_return(scalar $self, scalar $what = undef) scalar {
+    # a bare HTTP status (e.g. 500 from init_error) becomes the response status
+    $self->{"status"} = $what if ($what && $what >= 100);
+
+    return $self;
+}
+
+func cleanup(scalar $self) void { }
+
+func close_connection(scalar $self) int { return 1; }

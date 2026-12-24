@@ -1,0 +1,67 @@
+package Drogo;
+version "0.27.0";
+
+# Drogo - lightweight web framework (a Strada port of the dispatcher of
+# Perl's Drogo 0.27).
+#
+#   package Example::App;
+#   use Drogo;
+#   use Drogo::Dispatch;                 # makes this class a dispatch class
+#
+#   func init(scalar $self) { $self->{"foo"} = "bar"; }
+#
+#   func primary(scalar $self) :Index {                       # /
+#       # $self->r()         shared response/request object
+#       # $self->request()   / req()   request object
+#       # $self->response()  / res()   response object
+#       # $self->dispatcher()          same as r()
+#       # $self->server()              the server object
+#       $self->r()->header("text/html");   # default
+#       $self->r()->status(200);           # default
+#       $self->r()->print("Welcome!");
+#       $self->r()->detach();              # stop dispatching now
+#   }
+#
+#   func foo(scalar $self) :Action { ... }                    # /foo
+#
+#   func moo(scalar $self) :ActionMatch {                     # /moo/whatever
+#       my array @args = $self->r()->matches();
+#       $self->r()->print("Howdy: " . $args[0]);
+#   }
+#
+#   func beavers(scalar $self) :ActionRegex('king/(.*)/snake/(.*)') { ... }
+#   func daily(scalar $self) :Path('reports/daily') { ... }
+#
+# Serving it: Example::App->handler("server" => $server) with a server
+# object (Drogo::Server::Cannoli, Drogo::Server::HTTPServer), or
+# Example::App->handler("uri" => "/foo") for an in-memory test request.
+
+use Drogo::Guts;
+use Drogo::Cookie;
+use Drogo::Dispatcher::Attributes;
+use Drogo::Dispatcher;
+use Drogo::Dispatch ();        # loaded only: Drogo itself is not a dispatch class
+use Drogo::Request;
+use Drogo::Response;
+use Drogo::RequestResponse;
+use Drogo::Server;
+use Drogo::Server::Test;
+
+func VERSION() str { return "0.27"; }
+
+# Drogo::dispatch(CLASS, PARAMS...) - what `use Drogo::Dispatch (PARAMS);`
+# does, for a class named at run time.
+func dispatch(str $class, hash %params) void {
+    Drogo::Dispatch::setup($class, %params);
+}
+
+# Drogo::attr(CLASS, "name", "Attribute") - what `func name(...) :Attribute`
+# does, registered by hand.
+func attr(str $pack, str $name, ...@attributes) void {
+    Drogo::Dispatcher::Attributes::attr($pack, $name, @attributes);
+}
+
+# Drogo::attrs(CLASS, "name" => "Attribute", ...)
+func attrs(str $pack, ...@pairs) void {
+    Drogo::Dispatcher::Attributes::attrs($pack, @pairs);
+}

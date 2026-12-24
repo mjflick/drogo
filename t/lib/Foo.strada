@@ -1,0 +1,31 @@
+package Foo;
+
+# Perl: use Drogo::Dispatch( import_drogo_methods => 1 );
+use Drogo;
+use Drogo::Dispatch (import_drogo_methods => 1);
+use Foo::bar;
+
+func index(scalar $self) :Index {
+    $self->print("howdy friend");
+}
+
+func beaver(scalar $self) :Action { $self->print("unicorns"); }
+
+func waffle(scalar $self) :ActionMatch {
+    $self->print(join("/", $self->post_args()));
+}
+
+func error(scalar $self)        { $self->status(404); }
+func bad_dispatch(scalar $self) { $self->error(); }
+
+func waffles(scalar $self) :ActionRegex('har/(.*)/roop') {
+    my ($a) = $self->post_args();
+    $self->print($a);
+}
+
+func dashed(scalar $self) :ActionRegex('dash-(\d+)') {
+    my ($n) = $self->post_args();
+    $self->print("dash " . $n);
+}
+
+func exact(scalar $self) :Path('reports/daily') { $self->print("daily"); }

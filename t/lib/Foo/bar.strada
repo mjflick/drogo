@@ -1,0 +1,12 @@
+package Foo::bar;
+
+# Perl: use base 'Foo';
+use Foo;
+extends Foo;
+
+
+func index(scalar $self) :Index { $self->print("Foo::bar's index"); }
+
+func moo(scalar $self) :Action { $self->print("cows go moo"); }
+
+func mood(scalar $self) :ActionMatch { $self->print("cows go moo"); }

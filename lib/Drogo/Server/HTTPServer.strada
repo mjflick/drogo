@@ -1,0 +1,150 @@
+package Drogo::Server::HTTPServer;
+version "0.27.0";
+
+# Drogo::Server::HTTPServer - serve a Drogo application from Strada's
+# HTTP::Server (a small single-process server, good for tools and tests).
+#
+#   use HTTP::Server;
+#   use Drogo;
+#   use Drogo::Server::HTTPServer;
+#   use MyApp;
+#
+#   my scalar $srv = HTTP::Server->new("Port" => 8080);
+#   Drogo::Server::HTTPServer::mount($srv, "MyApp");   # every path no route answers
+#   $srv->run();
+#
+# or from a route of your own:
+#   $srv->any("/app/*rest", func ($req, $res) {
+#       Drogo::Server::HTTPServer::dispatch($req, $res, "MyApp");
+#   });
+#
+# HTTP::Server sends every response whole, with a Content-Length, after
+# the handler returns. So an action that streams still works here, but
+# what it prints is collected in the HTTP::Response until the action is
+# done. To send a response as it is produced use Drogo::Server::Cannoli.
+
+use Drogo::Server;
+use Drogo::Guts;
+
+extends Drogo::Server;
+
+func new(scalar $class, scalar $req, scalar $res) scalar {
+    my hash %self = (
+        "req"       => $req,
+        "res"       => $res,
+        "variables" => {},
+        "status"    => 200
+    );
+    # mount() answers from HTTP::Server's not_found hook, where the
+    # response starts as a 404
+    $res->status(200);
+    return bless(\%self, "Drogo::Server::HTTPServer");
+}
+
+# Drogo::Server::HTTPServer::dispatch($req, $res, "MyApp") - answer one
+# HTTP::Server request with the Drogo application class.
+func dispatch(scalar $req, scalar $res, str $class) void {
+    my scalar $server = Drogo::Server::HTTPServer::new("Drogo::Server::HTTPServer", $req, $res);
+    $class->handler("server" => $server);
+}
+
+# Drogo::Server::HTTPServer::mount($srv, "MyApp") - the application
+# answers every request that no route of $srv matches.
+func mount(scalar $srv, str $class) void {
+    $srv->not_found(func (scalar $req, scalar $res) {
+        Drogo::Server::HTTPServer::dispatch($req, $res, $class);
+    });
+}
+
+# The HTTP::Request and HTTP::Response objects.
+func http_request(scalar $self) scalar { return $self->{"req"}; }
+func http_response(scalar $self) scalar { return $self->{"res"}; }
+
+# The path, with %XX escapes undone (under Cannoli it already is).
+func uri(scalar $self) str {
+    my scalar $req = $self->{"req"};
+    my str $path = "" . $req->path();
+    return $path if $req->{"decoded"};
+    return Drogo::Server::uri_unescape($path);
+}
+
+func args(scalar $self) str { return "" . $self->{"req"}->query_string(); }
+
+func request_body(scalar $self) str { return "" . $self->{"req"}->body(); }
+
+func request_method(scalar $self) str { return "" . $self->{"req"}->method(); }
+
+func remote_addr(scalar $self) str {
+    my scalar $peer = $self->{"req"}->peer_host();
+    return defined($peer) ? "" . $peer : "";
+}
+
+func filename(scalar $self) str { return ""; }
+
+func header_only(scalar $self) int {
+    return $self->request_method() eq "HEAD" ? 1 : 0;
+}
+
+func header_in(scalar $self, scalar $what) scalar {
+    return $self->{"req"}->header("" . $what);
+}
+
+func process_request_method(scalar $self, scalar $coderef) int {
+    my str $method = $self->request_method();
+    return 0 unless ($method eq "POST" || $method eq "PUT" || $method eq "PATCH");
+
+    $coderef->($self);
+
+    return 1;
+}
+
+func variable(scalar $self, scalar $key, scalar $value = undef) scalar {
+    if (defined($value)) {
+        $self->{"variables"}->{$key} = $value;
+        return $value;
+    }
+    return $self->{"variables"}->{$key};
+}
+
+func unescape(scalar $self, scalar $string) str {
+    return Drogo::Server::uri_unescape($string);
+}
+
+func status(scalar $self, scalar $status = undef) scalar {
+    if ($status) {
+        $self->{"status"} = int($status);
+        $self->{"res"}->status(int($status));
+    }
+    return $self->{"status"};
+}
+
+# Add a response header. The same name again keeps both (Set-Cookie).
+func header_out(scalar $self, scalar $header, scalar $value) scalar {
+    $self->{"res"}->add_header("" . $header, "" . $value);
+    return $value;
+}
+
+func send_http_header(scalar $self, scalar $type = undef) void {
+    $self->{"res"}->header("Content-Type", "" . $type) if (defined($type) && length($type));
+}
+
+func send_buffered(scalar $self, scalar $type, scalar $body) void {
+    $self->send_http_header($type);
+    $self->{"res"}->body(defined($body) ? "" . $body : "");
+}
+
+# HTTP::Server has no streaming: what is printed is added to the response.
+func print(scalar $self, scalar $data = undef) void {
+    return unless (defined($data) && length($data));
+    my scalar $res = $self->{"res"};
+    $res->{"body"} = $res->{"body"} . $data;
+}
+
+func rflush(scalar $self) void { }
+
+func server_return(scalar $self, scalar $what = undef) scalar {
+    $self->status($what) if ($what && $what >= 100);
+    return $what;
+}
+
+func cleanup(scalar $self) void { }

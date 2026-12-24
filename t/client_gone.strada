@@ -1,0 +1,78 @@
+# Port of Drogo's t/client_gone.t
+#
+# nginx dies with "ngx_http_perl_output() failed" from inside its write
+# calls when the client has disconnected. It is not an application error:
+# the request ends quietly, the error handler does not run, and the
+# post-run cleanup still does.
+
+use Test;
+use Drogo;
+use Gone;
+
+package main;
+
+our array @warnings = ();
+our str $died = "";
+
+func run(str $uri, str $failing) scalar {
+    %Gone::ran = ();
+    @warnings = ();
+    $died = "";
+    $GoneServer::failing = $failing;
+
+    my scalar $response = undef;
+    try {
+        $response = Gone->handler("server" => GoneServer::new("GoneServer", "uri" => $uri));
+    } catch ($e) {
+        $died = "" . $e;
+    }
+
+    $GoneServer::failing = "";
+    return $response;
+}
+
+func main() int {
+    Test::plan(22);
+
+    Drogo::Guts::set_warn_handler(func (str $message) { push(@warnings, $message); });
+
+    my scalar $response = run("/", "");
+    Test::is($response->{"output"}, "hello", "a normal request still writes its output");
+    Test::is($Gone::ran{"cleanup"}, 1, "... and runs cleanup");
+    Test::is_num(scalar(@warnings), 0, "... with no warnings");
+
+    # the action flushes to a client that has gone (a redirect does this)
+    $response = run("/flusher", "rflush");
+    Test::is($died, "", "flush in the action: the request does not die");
+    Test::is($Gone::ran{"action"}, 1, "... the action ran");
+    Test::ok(!$Gone::ran{"after_flush"}, "... and stopped at the failed write");
+    Test::ok(!$Gone::ran{"error"}, "... the error handler did not run");
+    Test::is($Gone::ran{"cleanup"}, 1, "... cleanup ran once");
+    Test::is_num(scalar(@warnings), 1, "... one warning");
+    Test::like($warnings[0] // "", "client gone", "... saying the client went away");
+    Test::ok(!Drogo::Guts::get_error(), "... and no error is recorded");
+
+    # the buffered response is written to a client that has gone
+    $response = run("/", "print");
+    Test::is($died, "", "write of the buffered output: the request does not die");
+    Test::ok(!$Gone::ran{"error"}, "... the error handler did not run");
+    Test::is($Gone::ran{"cleanup"}, 1, "... cleanup ran once");
+    Test::is_num(scalar(@warnings), 1, "... one warning");
+
+    # the client goes during init
+    $Gone::flush_in_init = 1;
+    $response = run("/", "rflush");
+    $Gone::flush_in_init = 0;
+    Test::is($died, "", "flush in init: the request does not die");
+    Test::ok(!$Gone::ran{"action"}, "... the action is skipped");
+    Test::ok(!$Gone::ran{"error"}, "... the error handler did not run");
+    Test::is($Gone::ran{"cleanup"}, 1, "... cleanup ran once");
+
+    # a real failure is still an error
+    $response = run("/broken", "");
+    Test::is($Gone::ran{"error"}, 1, "a real failure still reaches the error handler");
+    Test::is_num($response->{"status"}, 500, "... with its status");
+    Test::like(Drogo::Guts::get_error(), "real failure", "... and is recorded");
+
+    return Test::done_testing();
+}

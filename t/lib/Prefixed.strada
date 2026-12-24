@@ -1,0 +1,11 @@
+package Prefixed;
+
+use Drogo;
+
+use Drogo::Dispatch (app_path => "/app");
+
+func home(scalar $self) :Index { $self->r()->print("prefixed index"); }
+func thing(scalar $self) :Action { $self->r()->print("thing"); }
+
+func error(scalar $self)        { $self->r()->status(500); }
+func bad_dispatch(scalar $self) { $self->r()->status(404); }

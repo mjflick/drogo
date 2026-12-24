@@ -1,0 +1,192 @@
+package Drogo::Cookie;
+version "0.27.0";
+
+# Drogo::Cookie - cookies, through $self->r()->cookie():
+#
+#   $self->r()->cookie()->set("-name" => "foo", "-value" => "bar");
+#   my hash %cookies = $self->r()->cookie()->read();
+#   $cookies{"foo"}->value();
+#
+# Perl's Drogo uses CGI::Cookie; this module writes and reads the same
+# header text. set() takes CGI::Cookie's parameters, with or without the
+# leading dash: name, value, path (default "/"), domain, expires
+# ("+30s", "+10m", "+1h", "-1d", "+3M", "+1y", "now", or a date string),
+# max-age (seconds, or the same relative notation), secure, httponly, samesite.
+
+func new(scalar $class, scalar $ns = undef) scalar {
+    my hash %self = ();
+    return bless(\%self, "Drogo::Cookie");
+}
+
+# Escape as CGI::escape does: everything but [a-zA-Z0-9_.~-].
+func escape(scalar $value) str {
+    my str $text = defined($value) ? "" . $value : "";
+    my str $out = "";
+    my int $n = core::byte_length($text);
+    my int $i = 0;
+
+    while ($i < $n) {
+        my int $b = core::get_byte($text, $i);
+        if (($b >= 48 && $b <= 57) || ($b >= 65 && $b <= 90) || ($b >= 97 && $b <= 122)
+            || $b == 95 || $b == 46 || $b == 126 || $b == 45)
+        {
+            $out .= chr($b);
+        } else {
+            $out .= sprintf("%%%02X", $b);
+        }
+        $i = $i + 1;
+    }
+
+    return $out;
+}
+
+func unescape(scalar $value) str {
+    my str $text = defined($value) ? "" . $value : "";
+    $text =~ s/\+/ /g;
+    return $text if index($text, "%") < 0;
+
+    my str $out = "";
+    my int $n = length($text);
+    my int $i = 0;
+
+    while ($i < $n) {
+        my str $ch = substr($text, $i, 1);
+        if ($ch eq "%" && $i + 2 < $n + 0 && substr($text, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            $out = $out . core::byte(hex(substr($text, $i + 1, 2)));
+            $i = $i + 3;
+        } else {
+            $out = $out . $ch;
+            $i = $i + 1;
+        }
+    }
+
+    return $out;
+}
+
+# Seconds from now for CGI's relative notation ("+30s", "+10m", "+1h",
+# "-1d", "+3M", "+1y", "now"); undef for anything else.
+func relative_seconds(scalar $when) scalar {
+    my str $text = "" . $when;
+
+    return 0 if ($text eq "" || lc($text) eq "now");
+
+    if ($text =~ /^([+-]?(?:\d+|\d*\.\d*))([smhdMy])$/) {
+        my num $amount = $1 + 0;
+        my str $unit = $2;
+        my int $mult = 1;
+        if    ($unit eq "m") { $mult = 60; }
+        elsif ($unit eq "h") { $mult = 3600; }
+        elsif ($unit eq "d") { $mult = 86400; }
+        elsif ($unit eq "M") { $mult = 2592000; }
+        elsif ($unit eq "y") { $mult = 31536000; }
+        return int($amount * $mult);
+    }
+
+    return undef;
+}
+
+# CGI's expiry notation -> "Wdy, DD Mon YYYY HH:MM:SS GMT". A literal date
+# is passed through.
+func expires_date(scalar $when) str {
+    my scalar $offset = Drogo::Cookie::relative_seconds($when);
+    return "" . $when unless defined($offset);
+
+    my hash %tm = core::gmtime(core::time() + $offset);
+    my array @days = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat");
+    my array @months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec");
+    my int $year = $tm{"year"};
+    $year = $year + 1900 if $year < 1900;
+
+    return sprintf("%s, %02d %s %04d %02d:%02d:%02d GMT",
+        $days[$tm{"wday"}], $tm{"mday"}, $months[$tm{"mon"}], $year,
+        $tm{"hour"}, $tm{"min"}, $tm{"sec"});
+}
+
+# The Set-Cookie text for a cookie, as CGI::Cookie->new(...)->as_string.
+func as_string(hash %given) str {
+    my hash %p = ();
+    foreach my str $key (keys(%given)) {
+        my str $name = lc($key);
+        $name =~ s/^-//;
+        $p{$name} = $given{$key};
+    }
+
+    my scalar $value = $p{"value"};
+    my str $value_text = "";
+    if (ref($value) eq "ARRAY") {
+        my array @escaped = map { Drogo::Cookie::escape($_); } @{$value};
+        $value_text = join("&", @escaped);
+    } else {
+        $value_text = Drogo::Cookie::escape($value);
+    }
+
+    my array @parts = (Drogo::Cookie::escape($p{"name"}) . "=" . $value_text);
+
+    push(@parts, "domain=" . $p{"domain"}) if $p{"domain"};
+    push(@parts, "path=" . (defined($p{"path"}) ? $p{"path"} : "/"));
+    push(@parts, "expires=" . Drogo::Cookie::expires_date($p{"expires"})) if defined($p{"expires"});
+    if (defined($p{"max-age"})) {
+        my scalar $age = Drogo::Cookie::relative_seconds($p{"max-age"});
+        push(@parts, "max-age=" . (defined($age) ? $age : $p{"max-age"}));
+    }
+    push(@parts, "secure") if $p{"secure"};
+    push(@parts, "HttpOnly") if $p{"httponly"};
+    push(@parts, "SameSite=" . $p{"samesite"}) if $p{"samesite"};
+
+    return join("; ", @parts);
+}
+
+# $cookie->set("-name" => "foo", "-value" => "bar") - set a cookie. May be
+# called more than once per response; each call adds a Set-Cookie header.
+func set(scalar $self, hash %params) void {
+    Drogo::Guts::header_add(undef, "Set-Cookie", Drogo::Cookie::as_string(%params));
+}
+
+# my hash %cookies = $cookie->read() - all the request's cookies, name =>
+# object with name() and value().
+func read(scalar $self) {
+    my scalar $cookies = Drogo::Guts::header_in(undef, "cookie");
+
+    my hash %found = ();
+    return %found unless (defined($cookies) && length($cookies));
+
+    foreach my str $pair (split(/[;,] ?/, $cookies)) {
+        $pair =~ s/^\s+//;
+        $pair =~ s/\s+$//;
+        next unless length($pair);
+
+        my ($key, $value) = split(/=/, $pair, 2);
+        next unless (defined($key) && defined($value));
+
+        my str $name = Drogo::Cookie::unescape($key);
+
+        # a name that repeats keeps its first value, as CGI::Cookie does
+        next if exists($found{$name});
+
+        my array @values = map { Drogo::Cookie::unescape($_); } split(/[&;]/, $value);
+        $found{$name} = Drogo::Cookie::Value::new("Drogo::Cookie::Value", $name, \@values);
+    }
+
+    return %found;
+}
+
+package Drogo::Cookie::Value;
+
+func new(scalar $class, str $name, scalar $values) scalar {
+    my hash %self = ("name" => $name, "values" => $values);
+    return bless(\%self, "Drogo::Cookie::Value");
+}
+
+func name(scalar $self) str { return $self->{"name"}; }
+
+# The cookie's value (its first value, when it holds several).
+func value(scalar $self) scalar {
+    my scalar $values = $self->{"values"};
+    return scalar(@{$values}) ? $values->[0] : "";
+}
+
+# Every value of a multi-valued cookie ("a&b&c").
+func values(scalar $self) {
+    return @{ $self->{"values"} };
+}

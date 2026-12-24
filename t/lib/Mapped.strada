@@ -1,0 +1,10 @@
+package Mapped;
+
+use Drogo;
+use Drogo::Dispatch (mapping => { tornado => "Tornado::App" });
+use Tornado::App;
+
+func home(scalar $self) :Index { $self->r()->print("mapped index"); }
+
+func error(scalar $self)        { $self->r()->status(500); }
+func bad_dispatch(scalar $self) { $self->r()->status(404); }

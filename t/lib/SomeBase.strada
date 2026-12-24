@@ -1,0 +1,3 @@
+package SomeBase;
+
+func inherited_method(scalar $self) str { return "from SomeBase"; }

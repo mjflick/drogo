@@ -1,0 +1,156 @@
+package Drogo::Dispatcher::Attributes;
+version "0.27.0";
+
+# Drogo::Dispatcher::Attributes - the dispatch flags of a package's subs.
+#
+# Perl's Drogo marks dispatchable subs with code attributes:
+#
+#   sub primary  :Index                          { } # /
+#   sub foo      :Action                         { } # /foo
+#   sub moo      :ActionMatch                    { } # /moo/anything/after
+#   sub beavers  :ActionRegex('king/(.*)/snake') { } # captures via matches
+#   sub exact    :Path('some/exact/path')        { } # whole-path match
+#
+# In Strada the attributes go after the parameter list:
+#
+#   func primary(scalar $self) :Index { ... }
+#   func beavers(scalar $self) :ActionRegex('king/(.*)/snake') { ... }
+#
+# Strada hands each attributed function of a dispatch class to
+# MODIFY_CODE_ATTRIBUTES below (the class inherits it: `use Drogo::Dispatch;`
+# makes the class a Drogo::Dispatcher, which extends this package). An
+# attribute that is not one of Drogo's stops the program when it starts,
+# naming the function; Perl's Drogo ignores it.
+#
+# attr() and attrs() register the same thing by hand, for a class whose
+# functions are not known when it is compiled.
+#
+# The flags are stored exactly as Drogo stores them: "index", "action",
+# "action_match", "action_regex-PATTERN", "path-DESCRIPTION".
+
+our hash %dispatch_flags = ();   # package => { sub name => flag }
+our hash %cached_flags = ();     # package => flags of the subs that exist
+
+# The text inside ATTR('...') / ATTR("...") / ATTR(...), or undef when the
+# attribute has no parenthesised argument.
+func _attr_argument(str $attr) scalar {
+    my int $open = index($attr, "(");
+    return undef if $open < 0;
+    return undef unless substr($attr, length($attr) - 1, 1) eq ")";
+
+    my str $arg = substr($attr, $open + 1, length($attr) - $open - 2);
+    my int $n = length($arg);
+
+    if ($n >= 2) {
+        my str $first = substr($arg, 0, 1);
+        my str $last  = substr($arg, $n - 1, 1);
+        if (($first eq "'" || $first eq "\"") && $last eq $first) {
+            $arg = substr($arg, 1, $n - 2);
+        }
+    }
+
+    return $arg;
+}
+
+# attr(PACKAGE, SUB, ATTRIBUTE, ...) - what MODIFY_CODE_ATTRIBUTES does for
+# `sub SUB :ATTRIBUTE`. Dies on an ActionRegex that does not compile.
+func attr(str $pack, str $name, ...@attrs) void {
+    foreach my scalar $a (@attrs) {
+        my str $attr = "" . $a;
+
+        # ensure a flags hash for the package, always
+        $dispatch_flags{$pack} = {} unless exists($dispatch_flags{$pack});
+        delete($cached_flags{$pack});
+
+        my scalar $flags = $dispatch_flags{$pack};
+
+        if ($attr eq "Index") {
+            $flags->{$name} = "index";
+        } elsif ($attr eq "Action") {
+            $flags->{$name} = "action";
+        } elsif ($attr eq "ActionMatch") {
+            $flags->{$name} = "action_match";
+        } elsif ($attr =~ /^ActionRegex/) {
+            my scalar $regex = Drogo::Dispatcher::Attributes::_attr_argument($attr);
+
+            die("Invalid ActionRegex in " . $pack . " (" . $name . "): " . $attr . "\n")
+                unless defined($regex);
+
+            try {
+                my scalar $compiled = qr/$regex/;
+            } catch ($e) {
+                die("Invalid ActionRegex in " . $pack . " (" . $name . ") " . $attr . ": " . $e . "\n");
+            }
+
+            $flags->{$name} = "action_regex-" . $regex;
+        } elsif ($attr =~ /^Path/) {
+            my scalar $desc = Drogo::Dispatcher::Attributes::_attr_argument($attr);
+            $desc = "" unless defined($desc);
+
+            $flags->{$name} = "path-" . $desc;
+        }
+    }
+}
+
+# Called by Strada for `func NAME(...) :ATTRIBUTE ... { }` in a dispatch
+# class, before the program's main runs. What it returns is the attributes
+# it does not know, which Strada reports as an error.
+func MODIFY_CODE_ATTRIBUTES(scalar $pack, str $name, scalar $ref, ...@attrs) array {
+    my array @unknown = ();
+    foreach my scalar $a (@attrs) {
+        my str $attr = "" . $a;
+        if ($attr eq "Index" || $attr eq "Action" || $attr eq "ActionMatch"
+            || $attr =~ /^ActionRegex\(/ || $attr =~ /^Path\(/) {
+            Drogo::Dispatcher::Attributes::attr("" . $pack, $name, $attr);
+        } else {
+            push(@unknown, $attr);
+        }
+    }
+    return @unknown;
+}
+
+# attrs(PACKAGE, SUB => ATTRIBUTE, SUB => ATTRIBUTE, ...)
+func attrs(str $pack, ...@pairs) void {
+    my int $i = 0;
+    while ($i + 1 < scalar(@pairs)) {
+        Drogo::Dispatcher::Attributes::attr($pack, "" . $pairs[$i], $pairs[$i + 1]);
+        $i = $i + 2;
+    }
+}
+
+# get(PACKAGE, SUB) - the stored flag, as attributes::get(\&sub) reports
+# it: a one-element list, or the empty list for a plain sub.
+func get(str $pack, str $name) {
+    my scalar $flags = $dispatch_flags{$pack};
+    return unless defined($flags);
+
+    my scalar $flag = $flags->{$name};
+    return unless $flag;
+    return ($flag);
+}
+
+# CLASS->get_dispatch_flags - all flags specific to a package (cached).
+func get_dispatch_flags(scalar $self) scalar {
+    my str $class = ref($self) || $self;
+
+    $cached_flags{$class} = Drogo::Dispatcher::Attributes::get_package_dispatch_flags($class)
+        unless exists($cached_flags{$class});
+
+    return $cached_flags{$class};
+}
+
+# CLASS->get_package_dispatch_flags - flags of the called package only:
+# { sub name => flag } for the flagged subs the package can run.
+func get_package_dispatch_flags(scalar $self) scalar {
+    my str $class = ref($self) || $self;
+    my scalar $flags = $dispatch_flags{$class} // {};
+
+    my hash %flag_methods = ();
+
+    foreach my str $key (keys(%{$flags})) {
+        $flag_methods{$key} = $flags->{$key}
+            if UNIVERSAL::can($class, $key);
+    }
+
+    return \%flag_methods;
+}

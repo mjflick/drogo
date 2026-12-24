@@ -1,0 +1,10 @@
+package Redirecting;
+
+use Drogo;
+use Drogo::Dispatch (auto_redirect => 1);
+use Redirecting::sub;
+
+func home(scalar $self) :Index { $self->r()->print("top index"); }
+
+func error(scalar $self)        { $self->r()->status(500); }
+func bad_dispatch(scalar $self) { $self->r()->status(404); }

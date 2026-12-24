@@ -1,0 +1,35 @@
+# Streaming: start_stream() and the server object's print()
+
+use Test;
+use Drogo;
+use TestApp;
+
+package main;
+
+func main() int {
+    Test::plan(9);
+
+    my array @warnings = ();
+    Drogo::Guts::set_warn_handler(func (str $message) { push(@warnings, $message); });
+
+    @TestApp::calls = ();
+    my scalar $r = TestApp->handler("uri" => "/stream", "args" => "n=3");
+    Test::is($r->{"output"}, "head\nchunk 1\nchunk 2\nchunk 3\n", "streamed pieces reach the server in order");
+    Test::is_num($r->{"status"}, 201, "status set before the stream is sent");
+    Test::is($r->{"http_header"}, "text/plain", "content type of the stream");
+    Test::is($r->{"headers_out"}->{"X-Stream"}, "yes", "headers set before the stream are sent");
+    Test::like($r->{"headers_out"}->{"Set-Cookie"}, "^s=1", "cookies set before the stream are sent");
+    Test::is(join(",", @TestApp::calls), "init,stream-done", "the action ran to its end");
+    Test::is("" . $Drogo::Guts::request_data{"output"}, "", "nothing of a streamed body is kept by Drogo");
+
+    # an exception after the stream began: the error handler's text follows
+    @warnings = ();
+    $r = TestApp->handler("uri" => "/stream_boom");
+    Test::is($r->{"output"}, "partial\nerror: mid-stream\n", "an error mid-stream is appended by the error handler");
+
+    # an ordinary request afterwards is buffered again
+    $r = TestApp->handler("uri" => "/");
+    Test::is($r->{"output"}, "index", "the next request is not streaming");
+
+    return Test::done_testing();
+}

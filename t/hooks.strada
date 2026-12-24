@@ -1,0 +1,76 @@
+# Port of Drogo's t/hooks.t
+
+use Test;
+use Drogo;
+use TestApp;
+
+package main;
+
+func grep_count(str $pattern, array @list) int {
+    my int $n = 0;
+    foreach my scalar $item (@list) {
+        $n = $n + 1 if $item =~ /$pattern/;
+    }
+    return $n;
+}
+
+func main() int {
+    Test::plan(20);
+
+    my array @warnings = ();
+    Drogo::Guts::set_warn_handler(func (str $message) { push(@warnings, $message); });
+
+    # init runs before the action and cleanup after it
+    @TestApp::calls = ();
+    my scalar $r = TestApp->handler("uri" => "/");
+    Test::is($r->{"output"}, "index", "index dispatched");
+    Test::is(join(",", @TestApp::calls), "init,home,cleanup", "init, action, cleanup in order");
+
+    $r = TestApp->handler("uri" => "/inited");
+    Test::is($r->{"output"}, "yes", "state set in init is visible to the action");
+
+    # detach stops output without being treated as an error
+    @TestApp::calls = ();
+    $r = TestApp->handler("uri" => "/detaching");
+    Test::is($r->{"output"}, "before", "detach stops the action");
+    Test::is_num($r->{"status"}, 200, "detach is not an error");
+    Test::is(join(",", @TestApp::calls), "init,cleanup", "cleanup still runs after detach");
+
+    # an action that dies is routed to the error handler
+    @TestApp::calls = ();
+    @warnings = ();
+    $r = TestApp->handler("uri" => "/boom");
+    Test::is_num($r->{"status"}, 500, "error handler sets 500");
+    Test::is($r->{"output"}, "error: kaboom\n", "error handler sees the exception");
+    Test::is(join(",", @TestApp::calls), "init,error", "error handler replaces action and cleanup");
+    Test::ok(grep_count("kaboom", @warnings), "exception is logged");
+
+    # a die caught by the action's own try does not mask the real error
+    $r = TestApp->handler("uri" => "/boom_after_eval");
+    Test::is($r->{"output"}, "error: fatal\n", "get_error reports the uncaught exception, not an earlier caught one");
+
+    # init dying goes to the error handler and skips the action
+    @TestApp::calls = ();
+    $r = TestApp->handler("uri" => "/init_boom");
+    Test::is_num($r->{"status"}, 500, "init failure gives 500");
+    Test::is($r->{"output"}, "error: init failed\n", "error handler sees the init exception");
+    Test::is(join(",", @TestApp::calls), "init,error", "action does not run when init dies");
+
+    # an error handler that itself dies yields a bare 500
+    @warnings = ();
+    $r = TestApp->handler("uri" => "/double_boom");
+    Test::is_num($r->{"status"}, 500, "failure inside the error handler still returns 500");
+    Test::ok(grep_count("Error in error handler", @warnings), "failure in error handler is logged");
+
+    # dispatching(0) lets the action talk to the server directly
+    $r = TestApp->handler("uri" => "/streaming");
+    Test::is($r->{"output"}, "streamed", "streamed output reaches the server");
+    Test::is_num($r->{"status"}, 201, "streamed status reaches the server");
+    Test::is($r->{"headers_out"}->{"X-Stream"}, "yes", "streamed header reaches the server");
+
+    # unknown page goes to bad_dispatch
+    $r = TestApp->handler("uri" => "/no/such/page");
+    Test::is_num($r->{"status"}, 404, "bad_dispatch handles unknown pages");
+
+    return Test::done_testing();
+}

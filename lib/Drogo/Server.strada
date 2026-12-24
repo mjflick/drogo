@@ -1,0 +1,50 @@
+package Drogo::Server;
+version "0.27.0";
+
+# Drogo::Server - shared methods for server implementations.
+#
+# A server object gives Drogo one request and takes its response:
+#   uri() args() request_body() request_method() remote_addr()
+#   header_in(NAME) header_out(NAME, VALUE) send_http_header(TYPE)
+#   status([CODE]) print(TEXT) rflush() unescape(TEXT)
+#   variable(KEY [, VALUE]) server_return(WHAT) cleanup()
+#   process_request_method(CODE)   optional: runs CODE->($self) for
+#                                  requests with a body and returns 1
+
+func initialize(scalar $self, scalar $r = undef) void { }
+
+func cleanup(scalar $self) void { }
+
+func post_limit(scalar $self) int {
+    return $self->variable("post_limit") || 1048576;
+}
+
+# Path prefix the application is mounted under, prepended to uri() when
+# building absolute paths such as redirects. Empty by default.
+func script_name(scalar $self) str { return ""; }
+
+# Drogo::Server::uri_unescape($text) - undo %XX escapes (URI::Escape's
+# uri_unescape). The result is UTF-8 text when the bytes are valid UTF-8.
+func uri_unescape(scalar $string) str {
+    return "" unless defined($string);
+
+    my str $text = "" . $string;
+    return $text if index($text, "%") < 0;
+
+    my str $out = "";
+    my int $n = length($text);
+    my int $i = 0;
+
+    while ($i < $n) {
+        my str $ch = substr($text, $i, 1);
+        if ($ch eq "%" && $i + 2 < $n + 0 && substr($text, $i + 1, 2) =~ /^[0-9A-Fa-f]{2}$/) {
+            $out = $out . core::byte(hex(substr($text, $i + 1, 2)));
+            $i = $i + 3;
+        } else {
+            $out = $out . $ch;
+            $i = $i + 1;
+        }
+    }
+
+    return $out;
+}

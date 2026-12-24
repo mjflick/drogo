@@ -1,0 +1,831 @@
+package Drogo::Guts;
+version "0.27.0";
+
+# Drogo::Guts - shared components used by the framework.
+#
+# A port of Drogo::Guts (Drogo 0.27, Perl). It owns the per-request state
+# (output buffer, headers, status, parameters), runs the request lifecycle
+# (init, action, cleanup, error handler) and offers the methods an action
+# calls through $self->r().
+#
+# The state is process-global, as in Drogo: one request at a time per
+# process.
+
+use Drogo::Cookie;
+
+# --- status codes -------------------------------------------------------
+# Perl's `use constant` exports become functions: Drogo::Guts::HTTP_OK().
+
+func OK() int                            { return 0; }
+func DECLINED() int                      { return -5; }
+
+func HTTP_OK() int                       { return 200; }
+func HTTP_CREATED() int                  { return 201; }
+func HTTP_ACCEPTED() int                 { return 202; }
+func HTTP_NO_CONTENT() int               { return 204; }
+func HTTP_PARTIAL_CONTENT() int          { return 206; }
+
+func HTTP_MOVED_PERMANENTLY() int        { return 301; }
+func HTTP_MOVED_TEMPORARILY() int        { return 302; }
+func HTTP_REDIRECT() int                 { return 302; }
+func HTTP_NOT_MODIFIED() int             { return 304; }
+
+func HTTP_BAD_REQUEST() int              { return 400; }
+func HTTP_UNAUTHORIZED() int             { return 401; }
+func HTTP_PAYMENT_REQUIRED() int         { return 402; }
+func HTTP_FORBIDDEN() int                { return 403; }
+func HTTP_NOT_FOUND() int                { return 404; }
+func HTTP_NOT_ALLOWED() int              { return 405; }
+func HTTP_NOT_ACCEPTABLE() int           { return 406; }
+func HTTP_REQUEST_TIME_OUT() int         { return 408; }
+func HTTP_CONFLICT() int                 { return 409; }
+func HTTP_GONE() int                     { return 410; }
+func HTTP_LENGTH_REQUIRED() int          { return 411; }
+func HTTP_REQUEST_ENTITY_TOO_LARGE() int { return 413; }
+func HTTP_REQUEST_URI_TOO_LARGE() int    { return 414; }
+func HTTP_UNSUPPORTED_MEDIA_TYPE() int   { return 415; }
+func HTTP_RANGE_NOT_SATISFIABLE() int    { return 416; }
+
+func HTTP_INTERNAL_SERVER_ERROR() int    { return 500; }
+func HTTP_SERVER_ERROR() int             { return 500; }
+func HTTP_NOT_IMPLEMENTED() int          { return 501; }
+func HTTP_BAD_GATEWAY() int              { return 502; }
+func HTTP_SERVICE_UNAVAILABLE() int      { return 503; }
+func HTTP_GATEWAY_TIME_OUT() int         { return 504; }
+func HTTP_INSUFFICIENT_STORAGE() int     { return 507; }
+
+# --- per-request state ----------------------------------------------------
+
+our hash %request_data = ();
+our hash %request_meta_data = ();
+our array @error_stack = ();
+our scalar $die_error = undef;
+
+# Where warnings go. Perl's Drogo uses warn(), which tests intercept with
+# $SIG{__WARN__}; here a handler can be installed instead.
+our scalar $warn_handler = undef;
+
+# Drogo::Guts::set_warn_handler(func (str $message) { ... }) - receive the
+# framework's warnings (uncaught exceptions, missing handlers) instead of
+# having them printed to STDERR. Pass undef to restore the default.
+func set_warn_handler(scalar $handler) void {
+    $warn_handler = $handler;
+}
+
+func _warn(str $message) void {
+    if (defined($warn_handler)) {
+        $warn_handler->($message);
+        return;
+    }
+    print(STDERR, $message);
+}
+
+# --- dispatch ---------------------------------------------------------------
+
+# Drogo::Guts::dispatch($r, class => ..., method => ..., ...)
+#
+# $r is the server object. Parameters: class, method, error, bless,
+# base_class, dispatch_url, post_args.
+func dispatch(scalar $r, hash %params) scalar {
+    my scalar $class        = $params{"class"};
+    my scalar $method       = $params{"method"};
+    my scalar $error        = $params{"error"};
+    my scalar $bless        = $params{"bless"};
+    my scalar $base_class   = $params{"base_class"};
+    my scalar $dispatch_url = $params{"dispatch_url"};
+    my scalar $post_args    = $params{"post_args"} // [];
+
+    # perform server initialization magic
+    $r->initialize($r);
+
+    %request_meta_data = ();
+    $request_meta_data{"call_class"}   = $class;
+    $request_meta_data{"call_method"}  = $method       || "main";
+    $request_meta_data{"error"}        = $error        || "";
+    $request_meta_data{"bless"}        = $bless        || "";
+    $request_meta_data{"base_class"}   = $base_class   || "";
+    $request_meta_data{"dispatch_url"} = $dispatch_url || "";
+    $request_meta_data{"post_args"}    = $post_args;
+    $request_meta_data{"server_class"} = ref($r);
+
+    Drogo::Guts::_store_request_meta_data($r);
+
+    if ($request_meta_data{"call_method"} ne "error") {
+        @error_stack = ();
+        $die_error   = "";
+    }
+
+    if (!$error && $r->can("process_request_method")) {
+        my scalar $body_handler = func (scalar $rr) {
+            return Drogo::Guts::handle_request_body($rr);
+        };
+        if ($r->process_request_method($body_handler)) {
+            return $r->server_return(Drogo::Guts::OK());
+        }
+    }
+
+    return Drogo::Guts::init_dispatcher($r);
+}
+
+# Release what the request held: uploaded files of multipart requests.
+func cleanup(scalar $r = undef) void {
+    my scalar $parts = $request_data{"request_parts"};
+    if ($parts) {
+        foreach my scalar $part (@{$parts}) {
+            next unless $part->{"tmp_file"};
+            if (defined($part->{"fh"})) {
+                try { core::close($part->{"fh"}); } catch ($e) {
+                # already closed is fine
+            }
+            }
+            core::unlink($part->{"tmp_file"});
+        }
+    }
+}
+
+# --- methods ------------------------------------------------------------
+
+# $self->server - the server object.
+func server(scalar $self = undef) scalar {
+    return $request_data{"server_object"};
+}
+
+func set_server(scalar $self, scalar $server) void {
+    $request_data{"server_object"} = $server;
+}
+
+# $self->uri - the uri.
+func uri(scalar $self = undef) scalar {
+    return Drogo::Guts::server()->uri();
+}
+
+# $self->module_url - the url associated with the module.
+func module_url(scalar $self = undef) str {
+    my array @parts = split("/", "" . ($request_meta_data{"dispatch_url"} // ""));
+    pop(@parts);
+    return join("/", @parts);
+}
+
+# $self->filename - the path filename.
+func filename(scalar $self = undef) scalar {
+    return Drogo::Guts::server()->filename();
+}
+
+# $self->request_method - the request method.
+func request_method(scalar $self = undef) scalar {
+    return Drogo::Guts::server()->request_method();
+}
+
+# $self->remote_addr - the remote address.
+func remote_addr(scalar $self = undef) scalar {
+    return Drogo::Guts::server()->remote_addr();
+}
+
+# $self->header_in("Name") - value of a request header.
+func header_in(scalar $self, scalar $what) scalar {
+    return Drogo::Guts::server()->header_in($what);
+}
+
+func rflush(scalar $self = undef) scalar {
+    return Drogo::Guts::server()->rflush();
+}
+
+func flush(scalar $self = undef) scalar {
+    return Drogo::Guts::rflush();
+}
+
+# $self->print(...) - output via http (buffered until the action is done).
+func print(scalar $self, ...@list) int {
+    # after start_stream: straight to the client, nothing is kept
+    if ($request_data{"streaming"}) {
+        my str $piece = "";
+        foreach my scalar $item (@list) {
+            $piece .= $item if defined($item);
+        }
+        $request_data{"server_object"}->print($piece) if length($piece);
+        return 1;
+    }
+
+    my str $out = "" . ($request_data{"output"} // "");
+    foreach my scalar $item (@list) {
+        $out .= $item if defined($item);
+    }
+    $request_data{"output"} = $out;
+    return 1;
+}
+
+# $self->start_stream([CONTENT_TYPE]) - send the response as it is
+# produced instead of collecting it. (An addition to Perl's Drogo, where
+# the same is written out by hand with dispatching(0) and $self->server.)
+#
+# Sends the status and the headers set so far (header_set, header_add,
+# cookies; the content type given here or set with header()), then turns
+# buffering off: every later print() goes straight to the server object,
+# which writes it to the client (Drogo::Server::Cannoli: one chunk of a
+# chunked response per print). Nothing of the body is kept in memory.
+# Anything printed before start_stream is sent first.
+#
+# When the client goes away the server module throws; Drogo ends the
+# action quietly at that print.
+func start_stream(scalar $self = undef, scalar $content_type = undef) void {
+    return if $request_data{"streaming"};
+
+    Drogo::Guts::header_set(undef, "Content-Type", $content_type)
+        if (defined($content_type) && length($content_type));
+
+    # the action has the response from here on
+    Drogo::Guts::dispatching(undef, 0);
+
+    my scalar $server = Drogo::Guts::server();
+    Drogo::Guts::_send_headers($server);
+    $server->send_http_header($request_data{"headers"}->{"Content-Type"});
+
+    my str $pending = "" . ($request_data{"output"} // "");
+    $request_data{"output"}    = "";
+    $request_data{"streaming"} = 1;
+
+    $server->print($pending) if length($pending);
+}
+
+# $self->streaming - true once start_stream has been called.
+func streaming(scalar $self = undef) int {
+    return $request_data{"streaming"} ? 1 : 0;
+}
+
+# Hand status and headers (all but the content type) to the server.
+func _send_headers(scalar $server) void {
+    my scalar $headers = $request_data{"headers"};
+
+    $server->status(Drogo::Guts::status());
+
+    foreach my str $name (sort(keys(%{$headers}))) {
+        next if $name eq "Content-Type";
+
+        my scalar $value = $headers->{$name};
+
+        if (ref($value) eq "ARRAY") {
+            foreach my scalar $v (@{$value}) {
+                $server->header_out($name, $v);
+            }
+        } else {
+            $server->header_out($name, $value);
+        }
+    }
+}
+
+# $self->auto_header - true when Drogo sends the headers itself;
+# auto_header(0) turns that off, auto_header(1) back on.
+func auto_header(scalar $self = undef, scalar $arg = undef) int {
+    if (defined($arg)) {
+        if ($arg) {
+            delete($request_data{"disable_auto_header"});
+        } else {
+            $request_data{"disable_auto_header"} = 1;
+        }
+    }
+    return exists($request_data{"disable_auto_header"}) ? 0 : 1;
+}
+
+# $self->dispatching - true while Drogo is handling the response;
+# dispatching(0) hands the response to the action (streaming).
+func dispatching(scalar $self = undef, scalar $arg = undef) int {
+    if (defined($arg)) {
+        if ($arg) {
+            delete($request_data{"disable_dispatching"});
+        } else {
+            $request_data{"disable_dispatching"} = 1;
+        }
+    }
+    return exists($request_data{"disable_dispatching"}) ? 0 : 1;
+}
+
+# $self->header_set("Name", "value") - set an output header, replacing any
+# previous value.
+func header_set(scalar $self, scalar $key, scalar $value) void {
+    $request_data{"headers"}->{$key} = $value;
+}
+
+# $self->header_add("Name", "value") - add an output header without
+# replacing previous values (Set-Cookie). Repeated headers are stored as
+# an array reference.
+func header_add(scalar $self, scalar $key, scalar $value) void {
+    my scalar $headers  = $request_data{"headers"};
+    my scalar $existing = $headers->{$key};
+
+    if (!defined($existing)) {
+        $headers->{$key} = $value;
+    } elsif (ref($existing) eq "ARRAY") {
+        push(@{$existing}, $value);
+    } else {
+        $headers->{$key} = [$existing, $value];
+    }
+}
+
+# $self->header("text/plain") - set the content type.
+func header(scalar $self, scalar $value) void {
+    Drogo::Guts::header_set(undef, "Content-Type", $value);
+}
+
+# $self->headers - hashref of response headers.
+func headers(scalar $self = undef) scalar {
+    return $request_data{"headers"};
+}
+
+# $self->location("url") - redirect (sets the Location header).
+func location(scalar $self, scalar $url) void {
+    Drogo::Guts::header_set(undef, "Location", $url);
+}
+
+# $self->status(404) sets the output status; without an argument returns it.
+func status(scalar $self = undef, scalar $status = undef) scalar {
+    if ($status) {
+        $request_data{"status"} = $status;
+    }
+    return $request_data{"status"};
+}
+
+# $self->log(...) prints to STDERR.
+func log(scalar $self, ...@list) void {
+    print(STDERR, join("", @list));
+}
+
+# $self->request_part("name") - the upload(s) of that name:
+#   { name, filename, tmp_file, fh, size }
+func request_part(scalar $self, scalar $lookup_key) {
+    my array @values = ();
+    my scalar $parts = $request_data{"request_parts"};
+
+    if ($parts) {
+        foreach my scalar $part (@{$parts}) {
+            push(@values, $part) if $lookup_key eq $part->{"name"};
+        }
+    }
+
+    return unless scalar(@values);
+    return (scalar(@values) == 1 ? $values[0] : @values);
+}
+
+# Parse the query/post string once per request into [key, value] pairs.
+func _parsed_args() scalar {
+    return $request_data{"parsed_args"} if $request_data{"parsed_args"};
+
+    my array @pairs = ();
+    my scalar $request = $request_data{"args"};
+
+    if (defined($request) && length($request)) {
+        foreach my str $arg (split(/&/, $request)) {
+            next unless length($arg);
+
+            my ($key, $value) = split(/=/, $arg, 2);
+            $key   = "" unless defined($key);
+            $value = "" unless defined($value);
+
+            push(@pairs, [
+                Drogo::Guts::unescape(undef, $key),
+                Drogo::Guts::unescape(undef, $value)
+            ]);
+        }
+    }
+
+    $request_data{"parsed_args"} = \@pairs;
+    return \@pairs;
+}
+
+# $self->param("name") - a parameter, like CGI::param: one value, or the
+# list of values when the name repeats. Without a name: the parameter
+# names, each once, in order of first appearance.
+func param(scalar $self = undef, scalar $lookup_key = undef) {
+    my array @values = ();
+    my hash %seen = ();
+    my scalar $parts = $request_data{"request_parts"};
+
+    if ($parts) {
+        foreach my scalar $part (@{$parts}) {
+            # don't return uploads here
+            next if $part->{"fh"} || $part->{"tmp_file"};
+
+            if (defined($lookup_key)) {
+                push(@values, $part->{"data"}) if $lookup_key eq $part->{"name"};
+            } else {
+                next if exists($seen{$part->{"name"}});
+                $seen{$part->{"name"}} = 1;
+                push(@values, $part->{"name"});
+            }
+        }
+    } else {
+        foreach my scalar $pair (@{ Drogo::Guts::_parsed_args() }) {
+            my str $key   = $pair->[0];
+            my str $value = $pair->[1];
+
+            if (defined($lookup_key)) {
+                push(@values, $value) if $lookup_key eq $key;
+            } else {
+                next if exists($seen{$key});
+                $seen{$key} = 1;
+                push(@values, $key);
+            }
+        }
+    }
+
+    return unless scalar(@values);
+    return (scalar(@values) == 1 ? $values[0] : @values);
+}
+
+# $self->param_hash - hashref of parameters; a repeated name has an
+# array reference of its values.
+func param_hash(scalar $self = undef) scalar {
+    my hash %param_hash = ();
+    my array @names = Drogo::Guts::param();
+
+    foreach my str $key (@names) {
+        next if exists($param_hash{$key});
+
+        my array @params = Drogo::Guts::param(undef, $key);
+
+        if (scalar(@params) == 1) {
+            $param_hash{$key} = $params[0];
+        } else {
+            $param_hash{$key} = [@params];
+        }
+    }
+
+    return \%param_hash;
+}
+
+# $self->request_body / $self->request - the request body.
+func request_body(scalar $self = undef) scalar {
+    return $request_data{"request"};
+}
+
+func request(scalar $self = undef) scalar {
+    return $request_data{"request"};
+}
+
+# $self->request_parts - arrayref of the parts of a multipart request.
+func request_parts(scalar $self = undef) scalar {
+    return $request_data{"request_parts"} || [];
+}
+
+# $self->args - the query string.
+func args(scalar $self = undef) scalar {
+    return $request_data{"args"};
+}
+
+# $self->matches - the path components after an ActionMatch sub's name, or
+# the captures of an ActionRegex.
+func matches(scalar $self = undef) {
+    return @{ $request_data{"post_args"} // [] };
+}
+
+# $self->post_args - same as matches, deprecated.
+func post_args(scalar $self = undef) {
+    return @{ $request_data{"post_args"} // [] };
+}
+
+func handle_request_body(scalar $r) scalar {
+    # reinflate the dispatch data kept on the server object
+    Drogo::Guts::_inflate_request_meta_data($r);
+
+    my scalar $request_body = $r->request_body();
+    $request_body = "" unless defined($request_body);
+    my hash %params = ();
+
+    # if no args are passed, assume they are in the post
+    if (!$r->args()
+        && substr($request_body, 0, 1) ne "{"
+        && index($request_body, "\n") == -1)
+    {
+        $params{"args"} = $request_body;
+    } elsif (substr($request_body, 0, 1) eq "-" && $r->can("request_parts")) {
+        # multi-part data: Drogo::MultiPart is not ported; a server that
+        # has parsed the parts itself supplies them
+        $params{"request_parts"} = $r->request_parts();
+    }
+
+    return Drogo::Guts::init_dispatcher($r, %params);
+}
+
+# (Re)set the per-request output state. Called once when a dispatch
+# starts and again before an error handler runs, so the error handler
+# starts with a clean response.
+func _reset_request_data(scalar $r, scalar $params) void {
+    my scalar $request = $params->{"request"};
+    $request = $r->request_body() unless defined($request);
+
+    my scalar $args = $params->{"args"};
+    $args = $r->args() unless (defined($args) && length($args));
+
+    $request_data{"headers"}       = { "Content-Type" => "text/html" };
+    $request_data{"output"}        = "";
+    $request_data{"status"}        = 200;
+    $request_data{"server_object"} = $r;
+    $request_data{"request"}       = $request;
+    $request_data{"args"}          = $args;
+    $request_data{"request_parts"} = $params->{"request_parts"};
+    $request_data{"parsed_args"}   = undef;
+}
+
+# Run a block of application code. Returns true when the block completed
+# or called detach, false when it threw; the exception is recorded for
+# get_error.
+func _run_guarded(scalar $code) int {
+    try {
+        $code->();
+    } catch ($e) {
+        return 1 if (ref($e) eq "" && $e eq "drogo-exit\n");
+
+        # A write to a client that has gone away throws inside the server
+        # module. Nothing more can be sent and it is not an application
+        # error: end the block as a normal exit.
+        # (format_error says so once and leaves the recorded error alone.)
+        if (Drogo::Guts::client_gone_error($e)) {
+            Drogo::Guts::format_error($e);
+            return 1;
+        }
+
+        Drogo::Guts::format_error($e);
+        return 0;
+    }
+
+    return 1;
+}
+
+# True once a write has failed because the client disconnected.
+func _client_gone() int {
+    return $request_data{"client_gone"} ? 1 : 0;
+}
+
+# Send the headers and the buffered output, unless the application has
+# taken over the response or the client has gone.
+func _send_response() void {
+    return unless (Drogo::Guts::auto_header() && Drogo::Guts::dispatching());
+    return if Drogo::Guts::_client_gone();
+
+    try {
+        Drogo::Guts::process_auto_header();
+    } catch ($e) {
+        die($e) unless Drogo::Guts::client_gone_error($e);
+
+        Drogo::Guts::_warn("Drogo: client gone before the response was written\n")
+            unless $request_data{"client_gone"};
+        $request_data{"client_gone"} = 1;
+    }
+}
+
+# Finish a request: send headers and buffered output, run internal
+# cleanup and hand control back to the server.
+func _finish_request(scalar $r) scalar {
+    Drogo::Guts::_send_response();
+
+    Drogo::Guts::cleanup($r);
+    $r->cleanup();
+
+    return $r->server_return(Drogo::Guts::OK());
+}
+
+# The application's init or action threw: reset the response and run the
+# application's error handler in its place.
+func _dispatch_to_error_handler(scalar $r, scalar $params, scalar $self,
+    str $class, str $init_class, str $method, str $sub_call) scalar
+{
+    if ($method eq "error") {
+        # you've got an error in your error handler
+        Drogo::Guts::_warn("Error in error handler... (" . $class . "::error)\n");
+        return Drogo::Guts::init_error(undef, $r, $sub_call);
+    }
+
+    unless (UNIVERSAL::can($init_class, "error")) {
+        Drogo::Guts::_warn("No error handler defined in " . $init_class . "\n");
+        return Drogo::Guts::init_error(undef, $r, $sub_call);
+    }
+
+    Drogo::Guts::_reset_request_data($r, $params);
+
+    my int $ok = Drogo::Guts::_run_guarded(func () {
+        $self->error();
+    });
+
+    unless ($ok) {
+        # you've got an error in your error handler
+        Drogo::Guts::_warn("Error in error handler... (" . $init_class . "::error)\n");
+        return Drogo::Guts::init_error(undef, $r, $init_class . "::error");
+    }
+
+    return Drogo::Guts::_finish_request($r);
+}
+
+func init_dispatcher(scalar $r, hash %params) scalar {
+    my scalar $post_args = $request_meta_data{"post_args"};
+
+    %request_data = ();
+    $request_data{"begin_time"} = core::hires_time();
+    $request_data{"post_args"}  = $post_args;
+    Drogo::Guts::_reset_request_data($r, \%params);
+
+    my str $class      = "" . ($request_meta_data{"call_class"} // "");
+    my str $base_class = "" . ($request_meta_data{"base_class"} // "");
+    my str $method     = "" . ($request_meta_data{"call_method"} // "");
+
+    # The object the action runs on. Drogo can also call the sub with an
+    # unblessed-into-the-class object (bless => 0); Strada has no call by
+    # sub name, so the object is always of the dispatched class.
+    my scalar $self = bless({}, $class);
+
+    my str $sub_call = $class . "::" . $method;
+
+    return Drogo::Guts::init_error(undef, $r, $sub_call)
+        unless UNIVERSAL::can($class, $method);
+
+    my str $init_class = $base_class || $class;
+
+    # pre-run sub, if defined
+    if (UNIVERSAL::can($init_class, "init") && $method ne "error") {
+        my int $init_ok = Drogo::Guts::_run_guarded(func () {
+            $self->init();
+        });
+
+        return Drogo::Guts::_dispatch_to_error_handler(
+            $r, \%params, $self, $class, $init_class, $method, $sub_call
+        ) unless $init_ok;
+    }
+
+    if (Drogo::Guts::dispatching()) {
+        my scalar $error = $request_meta_data{"error"};
+        my array @args = ();
+        push(@args, $error) if $error;
+
+        # the client went away during init: skip the action, but still run
+        # the post-run cleanup below
+        my int $ok = 1;
+        unless (Drogo::Guts::_client_gone()) {
+            $ok = Drogo::Guts::_run_guarded(func () {
+                $self->$method(@args);
+            });
+        }
+
+        return Drogo::Guts::_dispatch_to_error_handler(
+            $r, \%params, $self, $class, $init_class, $method, $sub_call
+        ) unless $ok;
+
+        # process all data
+        Drogo::Guts::_send_response();
+
+        # post-run sub, if defined
+        if (UNIVERSAL::can($init_class, "cleanup") && $method ne "error"
+            && Drogo::Guts::dispatching())
+        {
+            Drogo::Guts::_run_guarded(func () {
+                $self->cleanup();
+            });
+        }
+    }
+
+    $self = undef;
+
+    # cleanup drogo internals from dispatch
+    Drogo::Guts::cleanup($r);
+    $r->cleanup();
+
+    return $r->server_return(Drogo::Guts::OK());
+}
+
+# $self->detach - stop processing the action now; what was printed so far
+# is the response.
+func detach(scalar $self = undef) void {
+    die("drogo-exit\n");
+}
+
+# Send status, headers and the buffered output to the server.
+#
+# A server module that has send_buffered(TYPE, BODY) gets the complete
+# body in that one call, so it can send it with a Content-Length; to the
+# others it is send_http_header(TYPE) and print(BODY), the same calls a
+# streaming action makes.
+func process_auto_header(scalar $self = undef) void {
+    my scalar $server  = Drogo::Guts::server();
+    my scalar $headers = $request_data{"headers"};
+
+    Drogo::Guts::_send_headers($server);
+
+    my scalar $content_type = $headers->{"Content-Type"};
+
+    if ($server->can("send_buffered")) {
+        $server->send_buffered($content_type, $request_data{"output"});
+    } else {
+        $server->send_http_header($content_type);
+        $server->print($request_data{"output"});
+    }
+
+    Drogo::Guts::flush();
+}
+
+# True when an error is the server module failing to write because the
+# client has disconnected (nginx: "ngx_http_perl_output() failed"; a
+# Strada server module throws a string starting "drogo-client-gone").
+func client_gone_error(scalar $error) int {
+    return 0 unless (defined($error) && ref($error) eq "");
+    return 1 if $error =~ /^ngx_http_perl_output\(\) failed/;
+    return 1 if $error =~ /^drogo-client-gone/;
+    return 0;
+}
+
+# Record and log the exception that aborted an action.
+func format_error(scalar $error) void {
+    return if (ref($error) eq "" && $error eq "drogo-exit\n");
+
+    # The client disconnected before the response was written. Not an
+    # application error: say so once and leave the recorded error alone.
+    if (Drogo::Guts::client_gone_error($error)) {
+        Drogo::Guts::_warn("Drogo: client gone before the response was written\n")
+            unless $request_data{"client_gone"};
+        $request_data{"client_gone"} = 1;
+        return;
+    }
+
+    $die_error   = $error;
+    @error_stack = ();
+
+    Drogo::Guts::_warn("" . $error);
+}
+
+# Record the exception that actually aborted the request.
+func record_uncaught(scalar $error) void {
+    return if (defined($die_error) && ("" . $die_error) eq ("" . $error));
+    $die_error   = $error;
+    @error_stack = ();
+}
+
+# $self->error_stack - the "error stack" as a list. Perl's Drogo collects
+# caller() frames in its die handler; a Strada exception is caught after
+# the stack has unwound, so the list is empty.
+func error_stack(scalar $self = undef) {
+    return @error_stack;
+}
+
+# $self->get_error - the exception that aborted the action.
+func get_error(scalar $self = undef) scalar {
+    return $die_error;
+}
+
+func init_error(scalar $self, scalar $r, str $sub) scalar {
+    # cleanup drogo internals from dispatch
+    Drogo::Guts::cleanup($r);
+    $r->cleanup();
+
+    Drogo::Guts::_warn("Drogo::Guts: '" . $sub . "' does not exist...\n")
+        unless $sub =~ /error$/;
+
+    return $r->server_return(Drogo::Guts::HTTP_SERVER_ERROR());
+}
+
+# $self->unescape($text) - undo HTTP URI encoding ("+" is a space).
+func unescape(scalar $self, scalar $value) str {
+    return "" unless defined($value);
+
+    my str $text = "" . $value;
+    $text =~ s/\+/ /g;
+
+    return "" . Drogo::Guts::server()->unescape($text);
+}
+
+# $self->cookie - cookie methods:
+#   $self->cookie()->set("-name" => "foo", "-value" => "bar");
+#   my hash %cookies = $self->cookie()->read();
+func cookie(scalar $self = undef) scalar {
+    return Drogo::Cookie::new("Drogo::Cookie", $self);
+}
+
+# $self->elapsed_time - seconds since the dispatch began.
+func elapsed_time(scalar $self = undef) num {
+    return core::hires_time() - $request_data{"begin_time"};
+}
+
+# The dispatch data is kept on the server object as "variables" (nginx
+# passes it between the header and body phases of a request).
+func _store_request_meta_data(scalar $r) void {
+    foreach my str $key ("call_class", "call_method", "error", "bless",
+        "base_class", "dispatch_url", "server_class")
+    {
+        $r->variable($key, $request_meta_data{$key});
+    }
+
+    # dragons
+    $r->variable("post_args", join("|", @{ $request_meta_data{"post_args"} // [] }));
+}
+
+func _inflate_request_meta_data(scalar $r) void {
+    %request_meta_data = ();
+
+    foreach my str $key ("call_class", "call_method", "error", "bless",
+        "base_class", "dispatch_url", "server_class")
+    {
+        $request_meta_data{$key} = $r->variable($key);
+    }
+
+    my scalar $post_args = $r->variable("post_args");
+    my array @list = ();
+    if (defined($post_args) && length($post_args)) {
+        @list = split(/\|/, $post_args);
+    }
+    $request_meta_data{"post_args"} = \@list;
+}

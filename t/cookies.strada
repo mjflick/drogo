@@ -1,0 +1,51 @@
+# Port of Drogo's t/cookies.t
+
+use Test;
+use Drogo;
+use TestApp;
+
+package main;
+
+func main() int {
+    Test::plan(12);
+
+    # reading cookies from the request, header name looked up case-insensitively
+    my scalar $r = TestApp->handler(
+        "uri"        => "/cookies",
+        "headers_in" => { "Cookie" => "session=abc123; theme=dark" }
+    );
+    Test::is($r->{"output"}, "session=abc123,theme=dark", "cookies are read from the request");
+
+    my scalar $set = $r->{"headers_out"}->{"Set-Cookie"};
+    Test::is(ref($set), "ARRAY", "two cookies produce two Set-Cookie headers");
+    Test::is_num(scalar(@{$set}), 2, "both cookies present");
+    Test::like($set->[0], "^first=one", "first cookie kept");
+    Test::like($set->[1], "^second=two", "second cookie kept");
+
+    # no cookie header at all
+    $r = TestApp->handler("uri" => "/cookies");
+    Test::is($r->{"output"}, "", "no cookies gives an empty list");
+
+    # header_set replaces, header_add accumulates
+    $r = TestApp->handler("uri" => "/headers");
+    my scalar $out = $r->{"headers_out"};
+    Test::is(join(",", sort(keys(%{$out}))), "X-Multi,X-One", "only the headers that were set");
+    Test::is($out->{"X-One"}, "b", "header_set replaces");
+    Test::is(join(",", @{ $out->{"X-Multi"} }), "1,2", "header_add appends");
+
+    # the Set-Cookie text is CGI::Cookie's
+    Test::is(Drogo::Cookie::as_string("-name" => "a b", "-value" => "c;d", "-path" => "/x",
+            "-domain" => ".example.com", "-secure" => 1, "-httponly" => 1),
+        "a%20b=c%3Bd; domain=.example.com; path=/x; secure; HttpOnly", "cookie text");
+
+    Test::like(Drogo::Cookie::as_string("-name" => "e", "-value" => ["x y", "z"], "-expires" => "+1h",
+            "-samesite" => "Lax", "-max-age" => "+1h"),
+        "^e=x%20y&z; path=/; expires=\\w{3}, \\d\\d \\w{3} \\d{4} \\d\\d:\\d\\d:\\d\\d GMT; max-age=3600; SameSite=Lax$",
+        "multi-valued cookie with expires and max-age");
+
+    # parsing: first value of a repeated name wins, a pair without "=" is skipped
+    $r = TestApp->handler("uri" => "/cookies", "headers_in" => { "cookie" => "a=1; b=x%20y&z; a=2;c" });
+    Test::is($r->{"output"}, "a=1,b=x y", "cookie parsing follows CGI::Cookie");
+
+    return Test::done_testing();
+}

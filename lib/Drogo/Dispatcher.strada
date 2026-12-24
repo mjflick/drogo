@@ -1,0 +1,272 @@
+package Drogo::Dispatcher;
+version "0.27.0";
+
+# Drogo::Dispatcher - internals for Drogo dispatching.
+#
+# The automatic dispatcher built on the flags of
+# Drogo::Dispatcher::Attributes. A port of Drogo::Dispatcher (Drogo 0.27).
+
+use Drogo::Dispatcher::Attributes;
+use Drogo::Guts;
+use Drogo::Response;
+use Drogo::Request;
+use Drogo::RequestResponse;
+use Drogo::Server::Test;
+
+extends Drogo::Dispatcher::Attributes;
+
+# keep a list of dispatched paths
+our hash %path_cache = ();
+
+# Is $class a dispatching class (one that has dispatch flags)?
+func _is_dispatch_class(str $class) int {
+    return UNIVERSAL::can($class, "get_dispatch_flags") ? 1 : 0;
+}
+
+# dig_for_dispatch(SELF, class => ..., path => ..., mapping => {...})
+#
+# Finds what a path dispatches to. Returns a hash reference:
+#   { class, method, index, dispatch_url [, post_args] }
+# or { error => "bad_dispatch" }.
+func dig_for_dispatch(scalar $self, hash %params) scalar {
+    my scalar $class_param  = $params{"class"};
+    my scalar $path_param   = $params{"path"};
+    my scalar $mapping      = $params{"mapping"} || {};
+    my scalar $called_param = $path_param || $params{"called_path"};   # the complete path
+    my str $dispatch_url    = "" . ($params{"dispatch_url"} || "");
+
+    my str $path        = defined($path_param)   ? "" . $path_param   : "";
+    my str $called_path = defined($called_param) ? "" . $called_param : "";
+
+    # dereference class
+    my str $class = ref($class_param) ? ref($class_param) : "" . $class_param;
+
+    # check cache (for fast dispatches); the key is computed before any
+    # mapping rewrites $class so that lookups and stores agree
+    my str $cache_key = $class . "::" . $called_path;
+    return $path_cache{$cache_key} if exists($path_cache{$cache_key});
+
+    # remove starting slash
+    $path =~ s/^\/+//;
+
+    # change the class, if applicable to the mapping table
+    foreach my str $new_class (sort(keys(%{$mapping}))) {
+        if ($new_class eq $path || index($path, $new_class . "/") == 0) {
+            $class = "" . $mapping->{$new_class};
+            $path  = substr($path, length($new_class));
+            last;
+        }
+    }
+
+    # sanitize path
+    {
+        # remove starting slash
+        $path =~ s/^\/+//;
+
+        # remove trailing slash
+        $path =~ s/\/+$//;
+
+        # remove index trailing (you can't call index directly)
+        $path =~ s/(\/|^)index$//;
+
+        # append 'index' if no path given
+        $path .= "index" unless $path;
+    }
+
+    # build list of paths
+    my array @paths = split("/", $path);
+
+    # build method call
+    my str $method       = "" . pop(@paths);
+    my str $remote_class = $class;
+    $remote_class = join("::", $class, join("::", @paths))
+        if scalar(@paths);
+
+    if (Drogo::Dispatcher::_is_dispatch_class($remote_class)) {
+        my scalar $methods    = Drogo::Dispatcher::Attributes::get_dispatch_flags($remote_class);
+        my int    $used_index = 0;
+
+        # if this is a page index, find the index sub name
+        if ($method eq "index") {
+            my scalar $index_method = undef;
+            foreach my str $m (sort(keys(%{$methods}))) {
+                if ($methods->{$m} eq "index") {
+                    $index_method = $m;
+                    last;
+                }
+            }
+            $used_index = 1;
+
+            # index requested but no :Index sub in this package
+            return { "error" => "bad_dispatch" } unless defined($index_method);
+
+            $method = $index_method;
+        }
+
+        if ($methods->{$method}) {
+            # store path in cache
+            $path_cache{$cache_key} = {
+                "class"        => $remote_class,
+                "method"       => $method,
+                "index"        => $used_index,
+                "dispatch_url" => join("/", $dispatch_url, $path)
+            };
+
+            return $path_cache{$cache_key};
+        }
+
+        # attempt to jump forward
+        {
+            my str $jump_class = join("::", $remote_class, $method);
+
+            if (Drogo::Dispatcher::_is_dispatch_class($jump_class)) {
+                return Drogo::Dispatcher::dig_for_dispatch(
+                    $self,
+                    "class"        => $jump_class,
+                    "path"         => "",
+                    "called_path"  => $called_path,
+                    "dispatch_url" => $path
+                );
+            }
+        }
+    }
+
+    # No direct hit: walk backward from the deepest class towards the
+    # root, offering the trailing path components to ActionMatch,
+    # ActionRegex and Path subs at each level.
+    {
+        my array @jump_paths = @paths;
+        my array @post_args  = ($method);
+
+        while (1) {
+            my str $jump_class = join("::", $class, @jump_paths);
+
+            if (Drogo::Dispatcher::_is_dispatch_class($jump_class)) {
+                my scalar $match = Drogo::Dispatcher::_match_patterns($jump_class, \@post_args, $called_path);
+                return $match if $match;
+            }
+
+            last unless scalar(@jump_paths);
+            unshift(@post_args, pop(@jump_paths));
+        }
+    }
+
+    return { "error" => "bad_dispatch" };
+}
+
+# _match_patterns($class, \@trailing, $called_path)
+#
+# Try the ActionMatch, ActionRegex and Path subs of $class against the
+# trailing path components. Returns dispatch data or undef.
+func _match_patterns(str $jump_class, scalar $post_args, str $called_path) scalar {
+    my scalar $dispatch_flags = Drogo::Dispatcher::Attributes::get_dispatch_flags($jump_class);
+
+    my array @rest = @{$post_args};
+    my scalar $first = shift(@rest);
+
+    # an ActionMatch sub swallows everything after its own name
+    if (defined($first) && $dispatch_flags->{$first}
+        && $dispatch_flags->{$first} eq "action_match")
+    {
+        return {
+            "class"        => $jump_class,
+            "method"       => $first,
+            "index"        => 0,
+            "dispatch_url" => $called_path,
+            "post_args"    => \@rest
+        };
+    }
+
+    my str $trailing = join("/", @{$post_args});
+
+    # check every action matching regex
+    foreach my str $m (sort(keys(%{$dispatch_flags}))) {
+        # the pattern itself may contain hyphens, so only split on the first
+        my str $flag = "" . $dispatch_flags->{$m};
+        my int $dash = index($flag, "-");
+        next if $dash < 0;
+
+        my str $act  = substr($flag, 0, $dash);
+        my str $attr = substr($flag, $dash + 1);
+
+        next if ($act ne "action_regex" && $act ne "path");
+
+        my array @results = ();
+        if ($act eq "action_regex") {
+            @results = ($trailing =~ /$attr/);
+        } else {
+            @results = ($trailing =~ /^${attr}$/);
+        }
+
+        next unless scalar(@results);
+
+        my hash %data = (
+            "class"        => $jump_class,
+            "method"       => $m,
+            "index"        => 0,
+            "dispatch_url" => $called_path
+        );
+        $data{"post_args"} = \@results if $act eq "action_regex";
+
+        return \%data;
+    }
+
+    return undef;
+}
+
+# CLASS->handler(uri => "/path", ...)  or  CLASS->handler(server => $server)
+#
+# The entry point `use Drogo::Dispatch` gives a class in Perl. With a
+# server object it dispatches that server's request; without one it makes
+# a Drogo::Server::Test from the parameters (uri, args, request_method,
+# request_body, headers_in, remote_addr) and returns it.
+func handler(scalar $self, hash %custom_params) scalar {
+    my str $class  = ref($self) || $self;
+    my str $caller = Drogo::Dispatch::dispatch_class($class);
+    my scalar $params = Drogo::Dispatch::params_for($caller);
+
+    my scalar $server_obj = $custom_params{"server"} || $self;
+
+    return Drogo::Dispatch::local_dispatch(
+        $server_obj,
+        "class"         => $caller,
+        "app_path"      => $params->{"app_path"},
+        "auto_import"   => $params->{"auto_import"},
+        "auto_redirect" => $params->{"auto_redirect"},
+        "mapping"       => $params->{"mapping"},
+        %custom_params
+    );
+}
+
+# $self->server - the server object.
+func server(scalar $self) scalar {
+    return Drogo::Guts::server();
+}
+
+# $self->r - the RequestResponse object.
+func r(scalar $self) scalar {
+    return Drogo::RequestResponse::new("Drogo::RequestResponse", $self);
+}
+
+# $self->dispatcher - same as r.
+func dispatcher(scalar $self) scalar {
+    return Drogo::RequestResponse::new("Drogo::RequestResponse", $self);
+}
+
+# $self->request / $self->req - the Request object.
+func request(scalar $self) scalar {
+    return Drogo::Request::new("Drogo::Request", $self);
+}
+
+func req(scalar $self) scalar {
+    return Drogo::Request::new("Drogo::Request", $self);
+}
+
+# $self->response / $self->res - the Response object.
+func response(scalar $self) scalar {
+    return Drogo::Response::new("Drogo::Response", $self);
+}
+
+func res(scalar $self) scalar {
+    return Drogo::Response::new("Drogo::Response", $self);
+}

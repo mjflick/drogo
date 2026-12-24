@@ -1,0 +1,18 @@
+use Drogo;
+
+package Smoke;
+use Drogo::Dispatch;
+func home(scalar $self) :Index { $self->r()->print("index"); }
+func hi(scalar $self) :Action { $self->r()->print("hi " . $self->r()->param("n")); }
+func moo(scalar $self) :ActionMatch { $self->r()->print(join("/", $self->r()->matches())); }
+func bad_dispatch(scalar $self) { $self->r()->status(404); }
+
+package main;
+func main() int {
+    my scalar $r = Smoke->handler("uri" => "/");
+    say($r->{"output"} . " " . $r->{"status"} . " " . $r->{"http_header"});
+    say(Smoke->handler("uri" => "/hi", "args" => "n=bob")->{"output"});
+    say(Smoke->handler("uri" => "/moo/a/b")->{"output"});
+    say(Smoke->handler("uri" => "/nope.x/y")->{"status"});
+    return 0;
+}
