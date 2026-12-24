@@ -49,7 +49,7 @@ ifeq ($(SERVER),cannoli)
 run: build/tracker.so sandbox
 	@echo "Tracker sandbox: http://127.0.0.1:$(PORT)/   (Cannoli; Ctrl-C stops it)"
 	@echo "Sign in as ada, grace, linus or admin: there are no passwords."
-	@TRACKER_DATA=$(DATA) $(CANNOLI) --library ./build/tracker.so --dev -h 127.0.0.1 -p $(PORT)
+	@TRACKER_DATA=$(DATA) $(CANNOLI) --library ./build/tracker.so --dev -p $(PORT)
 else
 run: build/tracker_http sandbox
 	@echo "Sign in as ada, grace, linus or admin: there are no passwords. Ctrl-C stops it."

@@ -17,7 +17,10 @@ func main(int $argc, array @argv) int {
 
     my int $port = $argc > 1 ? int($argv[1]) : 8090;
 
-    my scalar $srv = HTTP::Server->new("Host" => "127.0.0.1", "Port" => $port);
+    my scalar $srv = HTTP::Server->new(
+        "Host" => "0.0.0.0",
+        "Port" => $port
+    );
     Drogo::Server::HTTPServer::mount($srv, "Tracker");
 
     say("Tracker sandbox: http://127.0.0.1:" . $srv->port() . "/");
