@@ -1,0 +1,26 @@
+package Guarded::vault;
+
+use Guarded;
+extends Guarded;
+
+# Runs before every action of this class and of the classes below it.
+func before_action(scalar $self) {
+    push(@Guarded::calls, "before:" . $self->r()->action_class() . "::" . $self->r()->action_name());
+
+    die("hook failed\n") if ($self->r()->param("key") // "") eq "boom";
+    return if ($self->r()->param("key") // "") eq "open";
+
+    $self->r()->status(403);
+    $self->r()->print("locked");
+    $self->r()->detach();
+}
+
+func home(scalar $self) :Index {
+    push(@Guarded::calls, "vault");
+    $self->r()->print("vault");
+}
+
+func gold(scalar $self) :Action {
+    push(@Guarded::calls, "gold");
+    $self->r()->print("gold");
+}

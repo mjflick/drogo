@@ -10,8 +10,11 @@ make reset      # put the sample data back
 make check      # ../tracker's 35 curl checks against this build, on both servers
 ```
 
-There is no source here: the Makefile compiles `../tracker/lib` and Drogo's
-own `lib` (20 modules). Edit a page in `../tracker/lib` and run `make`
+There is no source here, and almost no Makefile: it names the application
+and includes Drogo's `drogo.mk`, which does the building. The tracker's
+8 modules (`../tracker/lib`) are compiled into `build/src`; Drogo's own 13
+are compiled once into `../../build/lib` and shared with every other
+application built this way. Edit a page in `../tracker/lib` and run `make`
 here.
 
 ## What a change costs
@@ -21,35 +24,44 @@ Measured on this build (2 cores, `-O1`):
 | Change | Compiled again | Time |
 |---|---|---|
 | nothing | nothing | 0.03 s |
-| inside a function of one page (`Tracker::Admin`, `Tracker::issues`, ...) | that module | about 1 s, both links included |
-| inside a function of `Tracker` or of a Drogo module | that module | 1 to 3 s |
+| inside a function of any tracker module (`Tracker::Admin`, `Tracker::issues`, `Tracker`, `Tracker::Page`, ...) | that module | 0.5 to 0.8 s, both links included |
+| inside a function of a Drogo module | that module | about 2 s |
 | a new function, or a changed signature | that module, then the modules that use it | a second pass |
-| first build | all 20 modules, twice | 24 s |
+| first build of the application, Drogo's objects already built | the 8 tracker modules, twice | 5 s |
+| first build of Drogo's objects (once per checkout and compiler) | its 13 modules, twice | 10 s |
 
-`../tracker` compiles the whole program, for the library and again for the
-`HTTP::Server` binary, whatever changed: 26 s for the same one-page change.
+Times are without ccache; with it they are lower. `../tracker` compiles
+the whole program, for the library and again for the `HTTP::Server`
+binary, whatever changed: 25 s for the same one-page change.
 
-The first build compiles every module twice: the first pass has no
+A first build compiles every module twice: the first time there are no
 objects to read, so each compile reads the other modules' sources; the
-second pass compiles against the objects, and from then on a compile
+second time it compiles against the objects, and from then on a compile
 depends on the other modules' interfaces only.
+
+The first link after a compiler change is slow once (about 30 s): the
+entry files are linked with `--module-cache`, which compiles the
+standard-library modules they use (`HTTP::Server` and what it uses) and
+keeps them in `~/.cache/strada/modules`. Without it every link compiled
+them again, 10 s each time.
 
 ## How it works
 
 - `strada -M FILE.strada` writes `FILE.o` beside the source. A later
   `use Tracker::issues;` that finds a fresh `Tracker/issues.o` reads the
   object's description of the module and does not parse its source.
-- To keep objects out of the source trees, the Makefile copies the
-  sources into `build/src` and compiles there. A project of its own would
-  compile where its sources are and drop the two copy rules.
+- To keep objects out of the source trees, the sources are copied into
+  `build/src` (the application's) and `../../build/lib` (Drogo's) and
+  compiled there.
 - `--deps-interfaces --deps=FILE.d` makes each compile write what its
   object must be rebuilt for. A module known through its object is listed
   by that object's interface stamp (`NAME.o.ifstamp`), which is rewritten
   only when the module's functions, signatures or classes change.
 - Modules here use each other (`Tracker` and its subclasses), so make
   cannot be told which stamp comes from which object without a circular
-  rule. The Makefile runs make over the objects in passes until a pass
-  compiles nothing.
+  rule. `mk/modules.mk` runs make over the objects in steps: first the
+  modules whose own source changed (so the others then find their objects
+  new), then passes until one compiles nothing.
 - The two entry files (`../tracker/app_cannoli.strada`,
   `app_http.strada`) are compiled against the objects and link them in.
 

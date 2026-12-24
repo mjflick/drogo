@@ -1,0 +1,99 @@
+# before_action (a hook that runs before every action of a class) and the
+# messages for a path that has no page.
+
+use Test;
+use Drogo;
+use Guarded;
+use TestApp;
+
+package main;
+
+func main() int {
+    my array @warnings = ();
+    Drogo::Guts::set_warn_handler(func (str $message) { push(@warnings, $message); });
+
+    # a class without the hook is unaffected
+    @Guarded::calls = ();
+    my scalar $r = Guarded->handler("uri" => "/");
+    Test::is($r->{"output"}, "home", "class without a hook: the action runs");
+    Test::is(join(",", @Guarded::calls), "init,home,cleanup", "no hook call");
+
+    # the hook stops the request with detach
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/vault/gold");
+    Test::is($r->{"output"}, "locked", "detach in the hook: its output is the response");
+    Test::is_num($r->{"status"}, 403, "the hook's status is kept");
+    Test::is(join(",", @Guarded::calls), "init,before:Guarded::vault::gold,cleanup",
+        "the action does not run; init and cleanup do");
+
+    # the hook returns: the action runs
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/vault/gold", "args" => "key=open");
+    Test::is($r->{"output"}, "gold", "hook returns: the action runs");
+    Test::is(join(",", @Guarded::calls), "init,before:Guarded::vault::gold,gold,cleanup",
+        "init, hook, action, cleanup in order");
+
+    # the index of the class
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/vault/", "args" => "key=open");
+    Test::is($r->{"output"}, "vault", "the hook covers the index");
+    Test::is(join(",", @Guarded::calls), "init,before:Guarded::vault::home,vault,cleanup", "index order");
+
+    # a subclass inherits the hook
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/vault/deep/");
+    Test::is($r->{"output"}, "locked", "a class below inherits the hook");
+    $r = Guarded->handler("uri" => "/vault/deep/", "args" => "key=open");
+    Test::is($r->{"output"}, "deep", "and runs its action when the hook returns");
+
+    # a sibling class has its own hook
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/open/");
+    Test::is($r->{"output"}, "open", "a sibling's own hook");
+    Test::is(join(",", @Guarded::calls), "init,open-hook,open,cleanup", "only its own hook ran");
+
+    # a hook that dies goes to the error handler
+    @Guarded::calls = ();
+    $r = Guarded->handler("uri" => "/vault/gold", "args" => "key=boom");
+    Test::is_num($r->{"status"}, 500, "hook dies: 500");
+    Test::is($r->{"output"}, "error: hook failed\n", "the error handler sees the hook's exception");
+    Test::is(join(",", @Guarded::calls), "init,before:Guarded::vault::gold,error",
+        "error handler replaces the action");
+
+    # a path with no page, in a class without bad_dispatch: one warning
+    # that says what was looked for
+    @warnings = ();
+    $r = Guarded->handler("uri" => "/vault/silver", "args" => "key=open");
+    Test::is_num($r->{"status"}, 500, "no page and no bad_dispatch: 500");
+    Test::is_num(scalar(@warnings), 1, "one warning");
+    my str $w = scalar(@warnings) ? $warnings[0] : "";
+    Test::like($w, "'Guarded::bad_dispatch' does not exist", "names the missing handler");
+    Test::like($w, "request for /vault/silver", "names the request");
+    Test::like($w, "Guarded has no bad_dispatch method", "says what the handler is for");
+    Test::like($w, "Guarded::vault has no function silver", "says what was looked for");
+
+    # a function without a dispatch attribute
+    @warnings = ();
+    $r = Guarded->handler("uri" => "/plain");
+    Test::like(scalar(@warnings) ? $warnings[0] : "",
+        "Guarded::plain exists but has no dispatch attribute", "function without an attribute is named");
+
+    # a class that is not in the program
+    @warnings = ();
+    $r = Guarded->handler("uri" => "/nowhere/page");
+    Test::like(scalar(@warnings) ? $warnings[0] : "",
+        "Guarded::nowhere is not a dispatch class", "missing class is named");
+
+    # an index that does not exist
+    @warnings = ();
+    $r = TestApp->handler("uri" => "/no/such/page");
+    Test::is_num($r->{"status"}, 404, "bad_dispatch still answers");
+    Test::is_num(scalar(@warnings), 0, "no warning when the class has bad_dispatch");
+
+    # the reason is readable from the handler, and empty for a page
+    Test::like(Drogo::Guts::dispatch_error(), "nothing dispatches /no/such/page", "dispatch_error after a miss");
+    $r = TestApp->handler("uri" => "/");
+    Test::is(Drogo::Guts::dispatch_error(), "", "dispatch_error is empty after a hit");
+
+    return Test::done_testing();
+}

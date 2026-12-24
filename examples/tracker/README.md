@@ -45,6 +45,8 @@ What each one shows:
 - **`Tracker::issues::export`** is a subclass of a subclass. It adds two
   actions and calls its parent's `matching()`. The CSV is sent with
   `start_stream`.
+- **`Tracker::Admin`** guards all its pages with one `before_action`,
+  which Drogo runs before every action of the class.
 - **`Tracker::api`** overrides `init` (calling `SUPER::init`) and `error`,
   so its whole part of the tree answers in JSON. Its `:ActionRegex('^.+$')`
   catches unknown API paths: Drogo asks the deepest class first and walks

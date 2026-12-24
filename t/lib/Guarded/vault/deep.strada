@@ -1,0 +1,9 @@
+package Guarded::vault::deep;
+
+use Guarded::vault;
+extends Guarded::vault;
+
+func home(scalar $self) :Index {
+    push(@Guarded::calls, "deep");
+    $self->r()->print("deep");
+}

@@ -116,6 +116,10 @@ func local_dispatch(scalar $server, hash %params) scalar {
 
     my scalar $error = $dispatch_data->{"error"};
 
+    # for $self->r()->dispatch_error(), and for the warning when the class
+    # has no bad_dispatch
+    Drogo::Guts::set_dispatch_error(undef, "" . ($dispatch_data->{"why"} // ""));
+
     if ($error && $error eq "bad_dispatch") {
         return Drogo::Guts::dispatch(
             $self,

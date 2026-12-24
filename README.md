@@ -33,6 +33,26 @@ run` starts it as a sandbox on http://127.0.0.1:8090/.
 `examples/tracker-objects/` builds the same application from module
 objects (`strada -M`), so that a changed page recompiles alone.
 
+## Building an application
+
+An application's Makefile sets a few variables and includes `drogo.mk`:
+
+```make
+DROGO = /path/to/this/checkout
+APP   = shop
+include $(DROGO)/drogo.mk
+```
+
+With modules in `lib/` and the entry files `app_cannoli.strada` and
+`app_http.strada` (either or both), that gives `make` (`build/shop.so` for
+Cannoli, `build/shop_http` with its own server), `make run` and
+`make clean`. Every module is compiled on its own (`strada -M`), so a
+change to one page recompiles that page and links again: about half a
+second. Drogo's own modules are compiled once into `build/lib` here
+(`make lib`, which `drogo.mk` runs) and shared by every application.
+The variables are listed at the top of `drogo.mk`;
+`examples/tracker-objects/Makefile` is a complete one.
+
 ## What differs from Perl
 
 | Perl | Strada |
@@ -75,11 +95,59 @@ Dispatch rules, in order, as in `Drogo::Dispatcher::dig_for_dispatch`:
    `ActionRegex` (captures become `matches`) and `Path` (whole match).
 5. Otherwise the base class's `bad_dispatch`.
 
-Then the request runs: `init`, the action, the response is sent, `cleanup`.
-An exception goes to `error` (`$self->r()->get_error()` has it);
-`$self->r()->detach()` ends the action normally. Flags belong to the
-package they are registered for; methods (`error`, `bad_dispatch`, `init`)
-are inherited.
+Then the request runs: `init`, `before_action`, the action, the response
+is sent, `cleanup`. An exception goes to `error`
+(`$self->r()->get_error()` has it); `$self->r()->detach()` ends the action
+normally. Flags belong to the package they are registered for; methods
+(`error`, `bad_dispatch`, `init`, `before_action`) are inherited.
+
+### `before_action`: one guard for a whole class
+
+Not in Perl's Drogo. A dispatch class may define `before_action`; Drogo
+calls it after `init` and before every action of that class and of the
+classes below it (it is found by inheritance, so a subclass may override
+it and call `SUPER::before_action($self)`). When it returns, the action
+runs. When it calls `detach()`, what it printed is the response and the
+action does not run; `cleanup` still does. An exception in it goes to
+`error`.
+
+```strada
+package Shop::admin;
+use Shop;
+extends Shop;
+
+func before_action(scalar $self) {
+    return if $self->user() eq "admin";
+
+    $self->r()->status(403);
+    $self->r()->print("Admins only");
+    $self->r()->detach();
+}
+
+func home(scalar $self) :Index { ... }      # no guard line needed
+func reset(scalar $self) :Action { ... }
+```
+
+`$self->r()->action_name()` and `$self->r()->action_class()` say which
+function the request is going to. The hook is not run for `error` and
+`bad_dispatch`, which are not actions.
+
+### When a path has no page
+
+`$self->r()->dispatch_error()` says what the dispatcher looked for, for
+use in `bad_dispatch` while developing:
+
+```
+nothing dispatches /vault/silver: Guarded::vault has no function silver, and
+there is no dispatch class Guarded::vault::silver; no :ActionMatch, :ActionRegex
+or :Path function matched 'silver' to Guarded::vault, 'vault/silver' to Guarded
+```
+
+It names the three usual mistakes: a function that exists but has no
+dispatch attribute, a class no module of the program defines (a missing
+`use` line), and a class that is not below one with `use Drogo::Dispatch;`.
+A class without `bad_dispatch` answers 500, and the warning on standard
+error carries the same text with the request path.
 
 ### Not ported
 
@@ -196,6 +264,8 @@ lib/Drogo/Server.strada               base class for server modules
 lib/Drogo/Server/{Test,Cannoli,HTTPServer}.strada
 t/*.strada, t/lib/                    Drogo's own tests and test apps, ported
 t/integration.sh                      the test app under Cannoli (.so) and HTTP::Server
+drogo.mk                              include for an application's Makefile (module objects, run, clean)
+mk/modules.mk                         the object build of one tree of modules, used by drogo.mk and `make lib`
 examples/                             the synopsis app, for both servers
 examples/tracker/                     a whole application: seven modules, its own Makefile, `make run`
 examples/tracker-objects/             the same application built from module objects (strada -M)
@@ -204,7 +274,7 @@ examples/tracker-objects/             the same application built from module obj
 ## Tests
 
 ```
-make test          # 121 unit tests: dispatch, attributes, mapping, hooks, params, cookies, stream, client_gone
+make test          # 149 unit tests: dispatch, attributes, mapping, hooks, before_action, params, cookies, stream, client_gone
 make integration   # 57 checks with curl against Cannoli (.so) and HTTP::Server
 make example       # build/example_app.so, build/example_http
 ```

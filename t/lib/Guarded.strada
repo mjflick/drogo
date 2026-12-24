@@ -1,0 +1,32 @@
+package Guarded;
+
+# For t/before_action.strada: a root class without a hook, a class with
+# one, and a class below that inherits it. Guarded has no bad_dispatch on
+# purpose (the test reads the warning for a path with no page).
+
+use Drogo;
+
+our array @calls = ();
+
+use Drogo::Dispatch;
+use Guarded::vault;
+use Guarded::vault::deep;
+use Guarded::open;
+
+func init(scalar $self)    { push(@calls, "init"); }
+func cleanup(scalar $self) { push(@calls, "cleanup"); }
+
+func error(scalar $self) {
+    push(@calls, "error");
+    $self->r()->status(500);
+    $self->r()->print("error: " . $self->r()->get_error());
+}
+
+func home(scalar $self) :Index {
+    push(@calls, "home");
+    $self->r()->print("home");
+}
+
+func plain(scalar $self) {
+    $self->r()->print("not a page");
+}

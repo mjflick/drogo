@@ -13,19 +13,19 @@ func section(scalar $self) str {
     return "Admin";
 }
 
-# Every action starts with `return unless $self->allowed();`.
-func allowed(scalar $self) int {
-    return 1 if $self->user() eq "admin";
+# Drogo runs before_action before every action of this class (and of any
+# class below it). Returning lets the action run; detach() answers the
+# request with what was printed here, and the action does not run.
+func before_action(scalar $self) {
+    return if $self->user() eq "admin";
 
     $self->r()->status(403);
     $self->page("Admins only", "<p><a href=\"/login\">Sign in</a> as <b>admin</b> to use these pages.</p>");
-    return 0;
+    $self->r()->detach();
 }
 
 # /admin/
 func home(scalar $self) :Index {
-    return unless $self->allowed();
-
     my scalar $db = $self->db();
     my int $comments = 0;
     my hash %by_author = ();
@@ -49,14 +49,11 @@ func home(scalar $self) :Index {
 
 # POST /admin/reset
 func reset(scalar $self) :Action {
-    return unless $self->allowed();
-
     Tracker::Store::reset() if $self->is_post();
     $self->redirect("/admin/");
 }
 
 # /admin/boom : Tracker's error handler answers
 func boom(scalar $self) :Action {
-    return unless $self->allowed();
     die("raised from the admin page, on purpose");
 }

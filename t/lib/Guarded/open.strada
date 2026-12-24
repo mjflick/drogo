@@ -1,0 +1,14 @@
+package Guarded::open;
+
+use Guarded;
+extends Guarded;
+
+# Its own hook, which lets everything through.
+func before_action(scalar $self) {
+    push(@Guarded::calls, "open-hook");
+}
+
+func home(scalar $self) :Index {
+    push(@Guarded::calls, "open");
+    $self->r()->print("open");
+}

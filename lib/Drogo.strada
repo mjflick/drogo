@@ -10,6 +10,14 @@ version "0.27.0";
 #
 #   func init(scalar $self) { $self->{"foo"} = "bar"; }
 #
+#   # optional: runs before every action of this class and the classes
+#   # below it; detach() in it answers the request without the action
+#   func before_action(scalar $self) {
+#       return if $self->{"user"};
+#       $self->r()->status(403);
+#       $self->r()->detach();
+#   }
+#
 #   func primary(scalar $self) :Index {                       # /
 #       # $self->r()         shared response/request object
 #       # $self->request()   / req()   request object

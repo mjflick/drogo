@@ -80,6 +80,9 @@ func dig_for_dispatch(scalar $self, hash %params) scalar {
     # build list of paths
     my array @paths = split("/", $path);
 
+    # what was looked for and not found, for the bad_dispatch result
+    my array @why = ();
+
     # build method call
     my str $method       = "" . pop(@paths);
     my str $remote_class = $class;
@@ -102,7 +105,9 @@ func dig_for_dispatch(scalar $self, hash %params) scalar {
             $used_index = 1;
 
             # index requested but no :Index sub in this package
-            return { "error" => "bad_dispatch" } unless defined($index_method);
+            return Drogo::Dispatcher::_bad_dispatch($called_path,
+                $remote_class . " has no :Index function")
+                unless defined($index_method);
 
             $method = $index_method;
         }
@@ -133,6 +138,17 @@ func dig_for_dispatch(scalar $self, hash %params) scalar {
                 );
             }
         }
+
+        if (UNIVERSAL::can($remote_class, $method)) {
+            push(@why, $remote_class . "::" . $method
+                . " exists but has no dispatch attribute (:Action, :ActionMatch, ...)");
+        } else {
+            push(@why, $remote_class . " has no function " . $method
+                . ", and there is no dispatch class " . $remote_class . "::" . $method);
+        }
+    } else {
+        push(@why, $remote_class . " is not a dispatch class (no module that defines it is used"
+            . " by the program, or it does not inherit from a class with `use Drogo::Dispatch;`)");
     }
 
     # No direct hit: walk backward from the deepest class towards the
@@ -141,6 +157,7 @@ func dig_for_dispatch(scalar $self, hash %params) scalar {
     {
         my array @jump_paths = @paths;
         my array @post_args  = ($method);
+        my array @offered    = ();
 
         while (1) {
             my str $jump_class = join("::", $class, @jump_paths);
@@ -148,14 +165,27 @@ func dig_for_dispatch(scalar $self, hash %params) scalar {
             if (Drogo::Dispatcher::_is_dispatch_class($jump_class)) {
                 my scalar $match = Drogo::Dispatcher::_match_patterns($jump_class, \@post_args, $called_path);
                 return $match if $match;
+
+                push(@offered, "'" . join("/", @post_args) . "' to " . $jump_class);
             }
 
             last unless scalar(@jump_paths);
             unshift(@post_args, pop(@jump_paths));
         }
+
+        push(@why, "no :ActionMatch, :ActionRegex or :Path function matched "
+            . join(", ", @offered)) if scalar(@offered);
     }
 
-    return { "error" => "bad_dispatch" };
+    return Drogo::Dispatcher::_bad_dispatch($called_path, join("; ", @why));
+}
+
+# The result for a path that has no page; "why" is for people.
+func _bad_dispatch(str $called_path, str $why) scalar {
+    return {
+        "error" => "bad_dispatch",
+        "why"   => "nothing dispatches " . $called_path . ": " . $why
+    };
 }
 
 # _match_patterns($class, \@trailing, $called_path)

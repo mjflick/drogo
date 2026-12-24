@@ -61,6 +61,13 @@ our hash %request_meta_data = ();
 our array @error_stack = ();
 our scalar $die_error = undef;
 
+# Why the last path found no page ("" when it found one): set by
+# Drogo::Dispatch, read with $self->r()->dispatch_error().
+our str $dispatch_note = "";
+
+# Set by _run_guarded: 1 when the block it ran ended with detach().
+our int $run_detached = 0;
+
 # Where warnings go. Perl's Drogo uses warn(), which tests intercept with
 # $SIG{__WARN__}; here a handler can be installed instead.
 our scalar $warn_handler = undef;
@@ -529,10 +536,15 @@ func _reset_request_data(scalar $r, scalar $params) void {
 # or called detach, false when it threw; the exception is recorded for
 # get_error.
 func _run_guarded(scalar $code) int {
+    $run_detached = 0;
+
     try {
         $code->();
     } catch ($e) {
-        return 1 if (ref($e) eq "" && $e eq "drogo-exit\n");
+        if (ref($e) eq "" && $e eq "drogo-exit\n") {
+            $run_detached = 1;
+            return 1;
+        }
 
         # A write to a client that has gone away throws inside the server
         # module. Nothing more can be sent and it is not an application
@@ -633,7 +645,8 @@ func init_dispatcher(scalar $r, hash %params) scalar {
 
     my str $sub_call = $class . "::" . $method;
 
-    return Drogo::Guts::init_error(undef, $r, $sub_call)
+    return Drogo::Guts::init_error(undef, $r, $sub_call,
+        Drogo::Guts::_missing_method_reason($class, $method))
         unless UNIVERSAL::can($class, $method);
 
     my str $init_class = $base_class || $class;
@@ -654,10 +667,31 @@ func init_dispatcher(scalar $r, hash %params) scalar {
         my array @args = ();
         push(@args, $error) if $error;
 
+        # before_action, if the dispatched class has one (its own or an
+        # inherited one): runs after init and before every action of the
+        # class. Calling detach() in it answers the request with what it
+        # printed, and the action does not run. Not run for the error and
+        # bad_dispatch handlers, which are not actions.
+        my int $skip_action = 0;
+        if ($method ne "error" && $method ne "bad_dispatch"
+            && UNIVERSAL::can($class, "before_action")
+            && !Drogo::Guts::_client_gone())
+        {
+            my int $before_ok = Drogo::Guts::_run_guarded(func () {
+                $self->before_action();
+            });
+
+            return Drogo::Guts::_dispatch_to_error_handler(
+                $r, \%params, $self, $class, $init_class, $method, $sub_call
+            ) unless $before_ok;
+
+            $skip_action = 1 if $run_detached;
+        }
+
         # the client went away during init: skip the action, but still run
         # the post-run cleanup below
         my int $ok = 1;
-        unless (Drogo::Guts::_client_gone()) {
+        unless ($skip_action || Drogo::Guts::_client_gone()) {
             $ok = Drogo::Guts::_run_guarded(func () {
                 $self->$method(@args);
             });
@@ -767,15 +801,69 @@ func get_error(scalar $self = undef) scalar {
     return $die_error;
 }
 
-func init_error(scalar $self, scalar $r, str $sub) scalar {
+func init_error(scalar $self, scalar $r, str $sub, str $why = "") scalar {
+    # what was asked for, read before the server object is cleaned up
+    my str $uri = "";
+    try {
+        my scalar $u = $r->uri();
+        $uri = "" . $u if defined($u);
+    } catch ($e) {
+        $uri = "";
+    }
+
     # cleanup drogo internals from dispatch
     Drogo::Guts::cleanup($r);
     $r->cleanup();
 
-    Drogo::Guts::_warn("Drogo::Guts: '" . $sub . "' does not exist...\n")
-        unless $sub =~ /error$/;
+    unless ($sub =~ /error$/) {
+        my str $message = "Drogo::Guts: '" . $sub . "' does not exist";
+        $message .= " (request for " . $uri . ")" if $uri ne "";
+        $message .= ": " . $why if $why ne "";
+        $message .= ". No page: " . $dispatch_note
+            if $sub =~ /::bad_dispatch$/ && $dispatch_note ne "";
+        Drogo::Guts::_warn($message . "\n");
+    }
 
     return $r->server_return(Drogo::Guts::HTTP_SERVER_ERROR());
+}
+
+# Why CLASS cannot run METHOD, for the warning of init_error.
+func _missing_method_reason(str $class, str $method) str {
+    return "no class was given to Drogo::Guts::dispatch (its parameters are name => value pairs)"
+        if $class eq "";
+
+    # every dispatch class can do this; a class that cannot is not in the
+    # program, or never became a dispatch class
+    unless (UNIVERSAL::can($class, "get_dispatch_flags")) {
+        return "class " . $class . " is not a dispatch class: either no module that defines it"
+            . " is used by the program, or it does not inherit from a class with `use Drogo::Dispatch;`";
+    }
+
+    return "class " . $class . " has no bad_dispatch method, which answers a path that has no page"
+        if $method eq "bad_dispatch";
+
+    return "class " . $class . " has no method " . $method;
+}
+
+# $self->dispatch_error - why the requested path has no page: what the
+# dispatcher looked for and did not find. "" when a page was found. Useful
+# in bad_dispatch while developing.
+func dispatch_error(scalar $self = undef) str {
+    return $dispatch_note;
+}
+
+func set_dispatch_error(scalar $self, str $note) void {
+    $dispatch_note = $note;
+}
+
+# $self->action_name - the name of the function this request dispatched
+# to; $self->action_class - the class it is in. For before_action.
+func action_name(scalar $self = undef) str {
+    return "" . ($request_meta_data{"call_method"} // "");
+}
+
+func action_class(scalar $self = undef) str {
+    return "" . ($request_meta_data{"call_class"} // "");
 }
 
 # $self->unescape($text) - undo HTTP URI encoding ("+" is a space).
