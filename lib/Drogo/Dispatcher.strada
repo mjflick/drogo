@@ -13,6 +13,10 @@ use Drogo::Request;
 use Drogo::RequestResponse;
 use Drogo::Server::Test;
 
+# handler() calls into Drogo::Dispatch. Named here so that this module also
+# compiles on its own (strada -M); the () keeps its import from running.
+use Drogo::Dispatch ();
+
 extends Drogo::Dispatcher::Attributes;
 
 # keep a list of dispatched paths

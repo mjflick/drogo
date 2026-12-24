@@ -1,6 +1,8 @@
 package Drogo::Cookie;
 version "0.27.0";
 
+use Drogo::Guts;
+
 # Drogo::Cookie - cookies, through $self->r()->cookie():
 #
 #   $self->r()->cookie()->set("-name" => "foo", "-value" => "bar");

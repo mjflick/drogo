@@ -7,6 +7,8 @@ package Tracker::Admin;
 use Tracker;
 extends Tracker;
 
+use Tracker::Store;
+
 func section(scalar $self) str {
     return "Admin";
 }

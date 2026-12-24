@@ -5,6 +5,8 @@ package Tracker::api::issues;
 use Tracker::api;
 extends Tracker::api;
 
+use Tracker::Store;
+
 # GET /api/issues/[?state=open|closed]   the list
 # POST /api/issues/  title=..&body=..     a new issue (signed in)
 func list(scalar $self) :Index {

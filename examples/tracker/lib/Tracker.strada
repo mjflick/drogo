@@ -6,6 +6,7 @@ package Tracker;
 
 use Drogo;
 use Tracker::Page;
+use Tracker::Store;
 
 extends Tracker::Page;
 

@@ -30,6 +30,8 @@ func beavers(scalar $self) :ActionRegex('king/(.*)/snake/(.*)') {
 `examples/tracker/` is a whole application (an issue tracker) in several
 modules whose classes subclass each other. `cd examples/tracker && make
 run` starts it as a sandbox on http://127.0.0.1:8090/.
+`examples/tracker-objects/` builds the same application from module
+objects (`strada -M`), so that a changed page recompiles alone.
 
 ## What differs from Perl
 
@@ -196,6 +198,7 @@ t/*.strada, t/lib/                    Drogo's own tests and test apps, ported
 t/integration.sh                      the test app under Cannoli (.so) and HTTP::Server
 examples/                             the synopsis app, for both servers
 examples/tracker/                     a whole application: seven modules, its own Makefile, `make run`
+examples/tracker-objects/             the same application built from module objects (strada -M)
 ```
 
 ## Tests

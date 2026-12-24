@@ -7,6 +7,8 @@ package Tracker::issues;
 use Tracker;
 extends Tracker;
 
+use Tracker::Store;
+
 use Tracker::issues::export;
 
 func section(scalar $self) str {

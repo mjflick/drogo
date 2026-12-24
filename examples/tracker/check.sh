@@ -2,9 +2,11 @@
 # Serve the built tracker on a spare port with throwaway data and test it
 # with curl: once on HTTP::Server, once under Cannoli when it is there.
 #   CANNOLI=/path/to/cannoli CHECK_PORT=18090 ./check.sh
+# BUILD=DIR tests the binaries of another build directory (examples/tracker-objects).
 cd "$(dirname "$0")" || exit 1
 CANNOLI=${CANNOLI:-$HOME/p/cannoli/cannoli}
 PORT=${CHECK_PORT:-18090}
+BUILD=${BUILD:-$PWD/build}
 B=http://127.0.0.1:$PORT
 
 n=0; failed=0
@@ -25,7 +27,7 @@ wait_up() {
 
 run_checks() {   # $1 = label
     l=$1
-    jar=build/check.cookies; rm -f $jar
+    jar=$BUILD/check.cookies; rm -f $jar
 
     is "$(curl -s $B/status/health)" "ok 4 issues" "$l: Path action"
     has "$(curl -s $B/)" "<b>3</b> open, <b>1</b> closed" "$l: dashboard (Tracker)"
@@ -73,22 +75,22 @@ run_checks() {   # $1 = label
 
 serve() {   # $1 = label, rest = command
     l=$1; shift
-    rm -f build/check.json build/check.json.lock
-    TRACKER_DATA=build/check.json "$@" >build/check.$l.log 2>&1 &
+    rm -f $BUILD/check.json $BUILD/check.json.lock
+    TRACKER_DATA=$BUILD/check.json "$@" >$BUILD/check.$l.log 2>&1 &
     pid=$!
     if wait_up; then
         run_checks "$l"
     else
-        nok "$l: server did not start" "$(tail -3 build/check.$l.log)"
+        nok "$l: server did not start" "$(tail -3 $BUILD/check.$l.log)"
     fi
     kill $pid 2>/dev/null
     wait $pid 2>/dev/null
 }
 
-serve http-server ./build/tracker_http $PORT
+serve http-server $BUILD/tracker_http $PORT
 
 if [ -x "$CANNOLI" ]; then
-    serve cannoli "$CANNOLI" --library ./build/tracker.so --dev -h 127.0.0.1 -p $PORT
+    serve cannoli "$CANNOLI" --library $BUILD/tracker.so --dev -h 127.0.0.1 -p $PORT
 else
     echo "# no Cannoli at $CANNOLI: that half is skipped"
 fi
