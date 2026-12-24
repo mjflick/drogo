@@ -1,0 +1,60 @@
+package Tracker::Admin;
+
+# /admin/... : reached through Tracker's mapping (admin => "Tracker::Admin"),
+# which is how a part of the tree gets a class that is not named by its
+# path. Still a subclass of Tracker.
+
+use Tracker;
+extends Tracker;
+
+func section(scalar $self) str {
+    return "Admin";
+}
+
+# Every action starts with `return unless $self->allowed();`.
+func allowed(scalar $self) int {
+    return 1 if $self->user() eq "admin";
+
+    $self->r()->status(403);
+    $self->page("Admins only", "<p><a href=\"/login\">Sign in</a> as <b>admin</b> to use these pages.</p>");
+    return 0;
+}
+
+# /admin/
+func home(scalar $self) :Index {
+    return unless $self->allowed();
+
+    my scalar $db = $self->db();
+    my int $comments = 0;
+    my hash %by_author = ();
+    foreach my scalar $issue (@{ $db->{"issues"} }) {
+        $comments = $comments + scalar(@{ $issue->{"comments"} });
+        $by_author{$issue->{"author"}} = ($by_author{$issue->{"author"}} // 0) + 1;
+    }
+
+    my str $authors = "";
+    foreach my str $name (sort(keys(%by_author))) {
+        $authors = $authors . "<tr><td>" . $self->h($name) . "</td><td>" . $by_author{$name} . "</td></tr>";
+    }
+
+    $self->page("Admin",
+        "<p>" . scalar(@{ $db->{"issues"} }) . " issues, " . $comments . " comments, next id "
+        . $db->{"next_id"} . ". Data file: <code>" . $self->h(Tracker::Store::path()) . "</code></p>"
+        . "<table><tr><th>Author</th><th>Issues</th></tr>" . $authors . "</table>"
+        . "<form method=\"post\" action=\"/admin/reset\"><p><button>Put the sample data back</button></p></form>"
+        . "<p><a href=\"/admin/boom\">Raise an error</a> to see the error page.</p>");
+}
+
+# POST /admin/reset
+func reset(scalar $self) :Action {
+    return unless $self->allowed();
+
+    Tracker::Store::reset() if $self->is_post();
+    $self->redirect("/admin/");
+}
+
+# /admin/boom : Tracker's error handler answers
+func boom(scalar $self) :Action {
+    return unless $self->allowed();
+    die("raised from the admin page, on purpose");
+}

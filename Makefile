@@ -4,6 +4,7 @@
 #   make integration   the test apps served by Cannoli (.so) and HTTP::Server
 #   make example       build/example_app.so (Cannoli) and build/example_http
 #   make check         both test targets
+#   make -C examples/tracker run   a whole application, served as a sandbox
 
 STRADA  ?= strada
 CANNOLI ?= $(HOME)/p/cannoli/cannoli

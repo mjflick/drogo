@@ -27,6 +27,10 @@ func beavers(scalar $self) :ActionRegex('king/(.*)/snake/(.*)') {
 
 `examples/Example/App.strada` is the whole synopsis of `perldoc Drogo`.
 
+`examples/tracker/` is a whole application (an issue tracker) in several
+modules whose classes subclass each other. `cd examples/tracker && make
+run` starts it as a sandbox on http://127.0.0.1:8090/.
+
 ## What differs from Perl
 
 | Perl | Strada |
@@ -191,6 +195,7 @@ lib/Drogo/Server/{Test,Cannoli,HTTPServer}.strada
 t/*.strada, t/lib/                    Drogo's own tests and test apps, ported
 t/integration.sh                      the test app under Cannoli (.so) and HTTP::Server
 examples/                             the synopsis app, for both servers
+examples/tracker/                     a whole application: seven modules, its own Makefile, `make run`
 ```
 
 ## Tests

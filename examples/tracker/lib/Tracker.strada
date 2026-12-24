@@ -1,0 +1,110 @@
+package Tracker;
+
+# The application's root class: "/" and the pages directly under it, and
+# the hooks every request runs through (init, cleanup, error,
+# bad_dispatch), which the classes below inherit.
+
+use Drogo;
+use Tracker::Page;
+
+extends Tracker::Page;
+
+# Makes this class (and so its subclasses) a dispatch class. Above the
+# `use` lines of the subclasses: their attributes are checked when their
+# modules are read, and need the parent to be a dispatch class by then.
+#   auto_redirect   /issues  ->  /issues/
+#   mapping         /admin/... is served by Tracker::Admin (a path would
+#                   otherwise name the class Tracker::admin)
+use Drogo::Dispatch (auto_redirect => 1, mapping => { admin => "Tracker::Admin" });
+
+use Tracker::issues;
+use Tracker::api;
+use Tracker::Admin;
+
+# ---------------------------------------------------------------- hooks
+
+# Before every action, in every class below.
+func init(scalar $self) {
+    my hash %cookies = $self->r()->cookie()->read();
+    if (exists($cookies{"tracker_user"})) {
+        my str $name = "" . $cookies{"tracker_user"}->value();
+        foreach my str $known (Tracker::Store::users()) {
+            $self->{"user"} = $name if $known eq $name;
+        }
+    }
+}
+
+# After the response has gone out.
+func cleanup(scalar $self) {
+    print(STDERR, sprintf("%s %s -> %s (%.1f ms)%s\n",
+        $self->r()->request_method(), $self->r()->uri(), $self->r()->status(),
+        $self->r()->elapsed_time() * 1000,
+        $self->user() eq "" ? "" : " [" . $self->user() . "]"));
+}
+
+# An action died.
+func error(scalar $self) {
+    $self->r()->status(500);
+    $self->page("Something broke",
+        "<p>The action threw an exception:</p><pre>" . $self->h($self->r()->get_error()) . "</pre>");
+}
+
+# No action for the path.
+func bad_dispatch(scalar $self) {
+    $self->r()->status(404);
+    $self->page("No such page",
+        "<p>Nothing is served at <code>" . $self->h($self->r()->uri()) . "</code>.</p>");
+}
+
+# -------------------------------------------------------------- actions
+
+# /
+func home(scalar $self) :Index {
+    my array @issues = @{ $self->db()->{"issues"} };
+    my int $open = 0;
+    foreach my scalar $issue (@issues) {
+        $open++ if $issue->{"state"} eq "open";
+    }
+
+    my array @latest = sort { $b->{"created"} <=> $a->{"created"}; } @issues;
+    @latest = @latest[0 .. 2] if scalar(@latest) > 3;
+
+    $self->page("Tracker sandbox",
+        "<p><b>" . $open . "</b> open, <b>" . (scalar(@issues) - $open) . "</b> closed. "
+        . "<a href=\"/issues/create\">Open an issue</a></p>"
+        . "<h2>Latest</h2>" . $self->issue_table(@latest)
+        . "<p class=\"note\">This is throwaway data. <a href=\"/admin/\">Admin</a> puts the samples back.</p>");
+}
+
+# /login: GET shows the form, POST signs in. There are no passwords: this
+# is a sandbox.
+func login(scalar $self) :Action {
+    if ($self->is_post()) {
+        my str $name = $self->field("user");
+        foreach my str $known (Tracker::Store::users()) {
+            if ($known eq $name) {
+                $self->r()->cookie()->set("-name" => "tracker_user", "-value" => $name);
+                $self->redirect("/");
+            }
+        }
+    }
+
+    my str $buttons = "";
+    foreach my str $name (Tracker::Store::users()) {
+        $buttons = $buttons . "<button name=\"user\" value=\"" . $name . "\">" . $name . "</button> ";
+    }
+    $self->page("Sign in", "<form method=\"post\" action=\"/login\"><p>Who are you? " . $buttons
+        . "</p></form><p class=\"note\">Only <b>admin</b> may use the admin pages.</p>");
+}
+
+# /logout
+func logout(scalar $self) :Action {
+    $self->r()->cookie()->set("-name" => "tracker_user", "-value" => "", "-max-age" => "-1d");
+    $self->redirect("/");
+}
+
+# exactly /status/health
+func health(scalar $self) :Path('status/health') {
+    $self->r()->header("text/plain");
+    $self->r()->print("ok ", scalar(@{ $self->db()->{"issues"} }), " issues\n");
+}
